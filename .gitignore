@@ -1,0 +1,5 @@
+node_modules/
+.work/
+test/artifacts/
+*.tgz
+.DS_Store

@@ -1,0 +1,8 @@
+# Inserts the Host and the browser half of one bundle. No shipped row is modified.
+- insert:
+    - id: intent-interpreter
+      name: dsh-intent-interpreter
+      config:
+        enabled: true
+        provider: ''
+        model: ''

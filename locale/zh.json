@@ -1,0 +1,28 @@
+{
+  "meta": {
+    "title": "意图理解",
+    "description": "在主智能体回答前，把大白话请求转成可审阅的结构化任务单，并原样保留原始消息。可选用辅助模型；任何失败都让原话照常继续。",
+    "detail": "docs/DETAIL.md"
+  },
+  "dock": {
+    "title": "意图理解",
+    "noResult": "暂无任务单",
+    "okLabel": "任务单已生成",
+    "fallbackLabel": "任务单未生成",
+    "skippedLabel": "任务单已跳过"
+  },
+  "settings": {
+    "title": "意图理解",
+    "enabled": "理解大白话消息",
+    "enabledHint": "在每条人类消息后附加一条模型生成的任务单以降低歧义。原始消息永远不会被改动。",
+    "provider": "提供方",
+    "providerHint": "留空则跟随当前会话所用的模型。",
+    "model": "模型",
+    "modelHint": "留空则跟随当前会话所用的模型。",
+    "cost": "每次理解都是一次额外的模型调用，会消耗额外 token。",
+    "save": "保存",
+    "saveFailed": "无法保存设置。",
+    "saved": "已保存。",
+    "writeError": "写入失败"
+  }
+}

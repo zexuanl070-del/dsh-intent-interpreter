@@ -1,0 +1,28 @@
+{
+  "meta": {
+    "title": "Intent interpreter",
+    "description": "Turns plain-language requests into a reviewable structured brief before the main agent answers, preserving the original message. Uses an optional auxiliary model; on any failure the original proceeds unchanged.",
+    "detail": "docs/DETAIL.md"
+  },
+  "dock": {
+    "title": "Intent brief",
+    "noResult": "No brief yet",
+    "okLabel": "Brief ready",
+    "fallbackLabel": "Brief unavailable",
+    "skippedLabel": "Brief skipped"
+  },
+  "settings": {
+    "title": "Intent interpreter",
+    "enabled": "Interpret plain-language messages",
+    "enabledHint": "Adds one model-generated brief after each human message to reduce ambiguity. The original message is never changed.",
+    "provider": "Provider",
+    "providerHint": "Leave empty to follow the session's current model.",
+    "model": "Model",
+    "modelHint": "Leave empty to follow the session's current model.",
+    "cost": "Each interpretation is an extra model call and consumes additional tokens.",
+    "save": "Save",
+    "saveFailed": "Could not save settings.",
+    "saved": "Saved.",
+    "writeError": "Write error"
+  }
+}
