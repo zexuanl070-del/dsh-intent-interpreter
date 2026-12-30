@@ -33,6 +33,19 @@ Not using DSH? The same intent-brief idea ships as a zero-dependency Node hook t
 node universal/install.cjs --target codex,claude --base https://api.deepseek.com/v1 --model deepseek-chat --key sk-...
 ```
 
+### Standalone package
+
+The universal version is also a self-contained npm package (`intent-interpreter-universal`, manifest in `universal/`). Until it is published to npm, install the [v0.3.0 release tarball](https://github.com/zexuanl070-del/dsh-intent-interpreter/releases/tag/v0.3.0):
+
+```bash
+npm install -g https://github.com/zexuanl070-del/dsh-intent-interpreter/releases/download/v0.3.0/intent-interpreter-universal-0.3.0.tgz
+intent-interpreter install --target claude --base https://api.deepseek.com/v1 --model deepseek-chat --key sk-...
+# print a brief without installing a hook:
+intent-interpreter brief "help me organize my desktop by type"
+```
+
+Once npm publishing is done, `npx intent-interpreter-universal install ...` is the shortest path. The installer copies the hook runtime into `~/.intent-interpreter/runtime/` so installs survive package-cache cleanup.
+
 See [`universal/docs/README.md`](universal/docs/README.md) for platform-specific setup (including Codex's `[features].hooks = true` and hook trust step) and the verified/unverified matrix.
 
 ## License
