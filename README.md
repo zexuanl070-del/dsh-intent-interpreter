@@ -10,6 +10,16 @@ A DSH plugin that, for each direct human message, optionally asks a model to pro
 
 Add the bundle directory through **Plugins** → **Add plugin**, or install from source. The bundle declares `engines.dsh: ^0.4.0-rc.1`.
 
+### Install from the custom plugin index (no npm needed)
+
+The DSH plugin is not published to npm yet. In DSH, open **Plugins**, enable **Custom plugin indexes** under Experimental plugins, then **Discover** → **Add index source** and paste:
+
+```text
+https://raw.githubusercontent.com/zexuanl070-del/dsh-intent-interpreter/main/market/index.json
+```
+
+Install **Intent Interpreter** from the list; the index pins the v0.3.0 git commit. The index file passes the official `@deepseek-ai/dsh-plugin-market-index` format-1 parser and yields the install spec `git+https://github.com/zexuanl070-del/dsh-intent-interpreter.git#93e59af9ec94dadc03b80c504589da97a94c43d0`. This route has not been installed into a live DSH profile by this repository. Details: [`market/README.md`](market/README.md).
+
 ## Configure
 
 In the plugin's settings section, enable interpretation and optionally choose an auxiliary provider/model. Leave both model fields empty to reuse the session's current model.

@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Intent Interpreter",
+    "zh": "意图理解单"
+  },
+  "description": {
+    "en": "DSH plugin and universal hook that turn plain-language requests into structured intent briefs.",
+    "zh": "把大白话请求转成结构化「意图理解单」的 DSH 插件与通用 hook。"
+  },
+  "metadata": {
+    "categories": {
+      "workflow": {
+        "title": {
+          "en": "Workflow",
+          "zh": "工作流"
+        }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-intent-interpreter",
+      "title": {
+        "en": "Intent Interpreter",
+        "zh": "意图理解单"
+      },
+      "description": {
+        "en": "Appends a structured, advisory intent brief after each direct human message without rewriting the original; includes a zero-dependency universal UserPromptSubmit hook for Claude Code, Codex, Gemini CLI, Cursor, and OpenCode.",
+        "zh": "在每条人类消息后追加一份结构化「意图理解单」，原话不改；附带零依赖通用 UserPromptSubmit hook，可用于 Claude Code、Codex、Gemini CLI、Cursor、OpenCode。"
+      },
+      "icon": "https://raw.githubusercontent.com/zexuanl070-del/dsh-intent-interpreter/93e59af9ec94dadc03b80c504589da97a94c43d0/icon.svg",
+      "author": "zexuanl070-del",
+      "homepage": "https://github.com/zexuanl070-del/dsh-intent-interpreter#readme",
+      "repository": {
+        "url": "https://github.com/zexuanl070-del/dsh-intent-interpreter"
+      },
+      "metadata": {
+        "category": "workflow"
+      },
+      "versions": [
+        {
+          "version": "0.3.0",
+          "publishTimestamp": 1798642688,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zexuanl070-del/dsh-intent-interpreter",
+            "commit": "93e59af9ec94dadc03b80c504589da97a94c43d0"
+          },
+          "engines": {
+            "dsh": "^0.4.0-rc.1"
+          }
+        }
+      ]
+    }
+  ]
+}
