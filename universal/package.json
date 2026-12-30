@@ -1,0 +1,46 @@
+{
+  "name": "intent-interpreter-universal",
+  "version": "0.3.0",
+  "description": "Zero-dependency UserPromptSubmit hook that turns plain-language requests into structured intent briefs for Claude Code, Codex, Gemini CLI, Cursor and OpenCode, using any OpenAI-compatible endpoint.",
+  "license": "MIT",
+  "type": "commonjs",
+  "bin": {
+    "intent-interpreter": "bin/intent-interpreter.cjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "hooks/",
+    "install.cjs",
+    "docs/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/refine.test.mjs test/hook.test.mjs test/install.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zexuanl070-del/dsh-intent-interpreter.git",
+    "directory": "universal"
+  },
+  "homepage": "https://github.com/zexuanl070-del/dsh-intent-interpreter#readme",
+  "bugs": {
+    "url": "https://github.com/zexuanl070-del/dsh-intent-interpreter/issues"
+  },
+  "keywords": [
+    "intent",
+    "prompt",
+    "hook",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "cursor",
+    "opencode",
+    "openai-compatible",
+    "llm"
+  ]
+}

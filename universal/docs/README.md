@@ -4,8 +4,13 @@
 读 stdin 的 hook JSON（`{"prompt":"..."}`），调任意 **OpenAI 兼容**的 `/chat/completions`，
 往 stdout 输出各客户端都认的 `hookSpecificOutput.additionalContext`。原话永远不改，只做追加。
 
-一份代码覆盖：**Claude Code、Codex CLI、Gemini CLI、Cursor、OpenCode**（以及任何遵循
-`UserPromptSubmit` hook 契约的工具）。
+面向 **Claude Code、Codex CLI、Gemini CLI、Cursor、OpenCode** 提供安装入口（以及任何遵循
+`UserPromptSubmit` hook 契约的工具）。其中只有 Codex 实测到「能被 hooks/list 发现」这一层；
+其余客户端的真实注入**未在本仓库验证**，详见文末矩阵。
+
+> 不想克隆仓库？独立 npm 包 `intent-interpreter-universal` 提供同样的能力：
+> `npx intent-interpreter-universal install --target claude --base ... --model ...`，
+> 安装后会把 hook 运行时复制到 `~/.intent-interpreter/runtime/`，不依赖 npx 缓存。
 
 ## 它做什么
 
@@ -38,7 +43,7 @@ node universal/install.cjs --target codex,claude --base "$INTENT_API_BASE" --mod
 
 ## 各平台接入
 
-### Claude Code ✅ 原生支持
+### Claude Code — 原生 UserPromptSubmit hook（未做真实客户端验证）
 
 Claude Code 的 `UserPromptSubmit` hook 协议与 Codex 相同，输出字段都是
 `hookSpecificOutput.additionalContext`。
@@ -50,7 +55,7 @@ node universal/install.cjs --target claude --base ... --model ... --key ...
 会往 `~/.claude/settings.json` 的 `hooks.UserPromptSubmit` 里合并一条命令型 hook。
 Claude Code 首次运行会**提示你确认信任**新 hook（这是 Claude Code 的安全机制，正常点同意即可）。
 
-### Codex CLI ✅ 原生支持（需开启 feature flag + 信任）
+### Codex CLI — 原生 hook（已确认可被发现；需开启 feature flag + 信任）
 
 ```bash
 node universal/install.cjs --target codex --base ... --model ... --key ...
@@ -73,7 +78,7 @@ Codex 用 `~/.codex/hooks.json`（若设了 `CODEX_HOME` 则读 `$CODEX_HOME/hoo
 > `userPromptSubmit`、`handlerType: command`、`source: user`）。尚未验证：在真实 Codex
 > 会话中完成 trust 后端的端到端注入。
 
-### Gemini CLI ✅ 同协议
+### Gemini CLI — 按同形 hook 契约写入（未做真实客户端验证）
 
 ```bash
 node universal/install.cjs --target gemini --base ... --model ... --key ...
@@ -82,7 +87,7 @@ node universal/install.cjs --target gemini --base ... --model ... --key ...
 写入 `~/.gemini/settings.json` 的 `hooks.UserPromptSubmit`（Gemini CLI 采用与 Claude Code
 同形的 UserPromptSubmit hook 契约）。
 
-### Cursor ✅ 同协议
+### Cursor — 按同形 hook 契约写入（未做真实客户端验证）
 
 ```bash
 node universal/install.cjs --target cursor --base ... --model ... --key ...
@@ -90,7 +95,7 @@ node universal/install.cjs --target cursor --base ... --model ... --key ...
 
 写入 `~/.cursor/hooks.json` 的 `hooks.UserPromptSubmit`。
 
-### OpenCode ⚠️ 插件形态
+### OpenCode — 插件形态（未做真实客户端验证）
 
 ```bash
 node universal/install.cjs --target opencode --base ... --model ... --key ...

@@ -1,6 +1,6 @@
 {
   "name": "dsh-intent-interpreter",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Turn plain-language requests into reviewable structured briefs in DeepSeek Harness, preserving the original message.",
   "license": "MIT",
@@ -67,7 +67,7 @@
     "test": "node --test test/core.test.mjs test/host.test.mjs test/package.test.mjs",
     "test:ui": "node test/ui.test.mjs",
     "test:all": "npm run build && npm test && npm run test:ui && npm run test:universal",
-    "test:universal": "node --test universal/test/refine.test.mjs universal/test/hook.test.mjs"
+    "test:universal": "node --test universal/test/refine.test.mjs universal/test/hook.test.mjs universal/test/install.test.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/schemastery": "3.21.0",

@@ -3,10 +3,13 @@
  * Install the intent-interpreter hook into local AI CLI clients.
  *
  * Usage:
- *   node install.js --target codex|claude|cursor|gemini|opencode|all
+ *   intent-interpreter install --target codex|claude|cursor|gemini|opencode|all
  *                 --base https://api.deepseek.com/v1 --model deepseek-chat [--key sk-...]
- *                 [--config]  (write ~/.intent-interpreter.json instead of inline env)
  *                 [--print]   (show what would be written; do not modify files)
+ *
+ * The hook script + core are copied to ~/.intent-interpreter/runtime/ (override
+ * with INTENT_HOME) and the client config points there, so an install made via
+ * `npx` keeps working after the npx cache is evicted.
  *
  * Supported targets and what "install" means for each:
  *   codex    -> ~/.codex/hooks.json        (native UserPromptSubmit hook)
@@ -25,9 +28,23 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const HOOK_SCRIPT = path.resolve(__dirname, 'hooks', 'user-prompt-submit.cjs');
+const SOURCE_HOOK = path.resolve(__dirname, 'hooks', 'user-prompt-submit.cjs');
+const SOURCE_CORE = path.resolve(__dirname, 'lib', 'refine.cjs');
 /** Shared config path; override with INTENT_CONFIG (e.g. isolated tests/CI). */
 const CONFIG_PATH = process.env.INTENT_CONFIG || path.join(os.homedir(), '.intent-interpreter.json');
+/** Stable runtime directory; override with INTENT_HOME (e.g. isolated tests/CI). */
+const INTENT_HOME = process.env.INTENT_HOME || path.join(os.homedir(), '.intent-interpreter');
+const RUNTIME_DIR = path.join(INTENT_HOME, 'runtime');
+const HOOK_SCRIPT = path.join(RUNTIME_DIR, 'hooks', 'user-prompt-submit.cjs');
+
+/** Copy the hook and its core into the stable runtime dir; returns that dir. */
+function installRuntime() {
+  fs.mkdirSync(path.join(RUNTIME_DIR, 'hooks'), { recursive: true });
+  fs.mkdirSync(path.join(RUNTIME_DIR, 'lib'), { recursive: true });
+  fs.copyFileSync(SOURCE_HOOK, path.join(RUNTIME_DIR, 'hooks', 'user-prompt-submit.cjs'));
+  fs.copyFileSync(SOURCE_CORE, path.join(RUNTIME_DIR, 'lib', 'refine.cjs'));
+  return RUNTIME_DIR;
+}
 
 function parseArgs(argv) {
   const out = { targets: [], base: '', model: '', key: '', timeout: '', config: false, print: false, dry: false };
@@ -69,17 +86,36 @@ function userPromptSubmitEntry() {
   };
 }
 
+/**
+ * Add our hook entry, or update the command of an existing one in place (so
+ * reinstalling after upgrading moves it to the current runtime path). Returns
+ * true when anything changed.
+ */
+function ensureUserPromptEntry(hooks) {
+  const list = Array.isArray(hooks.UserPromptSubmit) ? hooks.UserPromptSubmit : [];
+  let found = false;
+  let changed = false;
+  for (const group of list) {
+    for (const h of group.hooks || []) {
+      if (String(h.command || '').includes('user-prompt-submit.cjs')) {
+        found = true;
+        if (h.command !== hookCommand()) { h.command = hookCommand(); changed = true; }
+      }
+    }
+  }
+  if (!found) { list.push(userPromptSubmitEntry()); changed = true; }
+  hooks.UserPromptSubmit = list;
+  return changed;
+}
+
 function mergeHooksFile(file, existingKey) {
   const data = readJson(file) || {};
   // Codex: { "hooks": { "UserPromptSubmit": [ ... ] } }
   // Claude/Gemini/Cursor settings: "hooks": { "UserPromptSubmit": [ ... ] } too.
   const hooks = data[existingKey] || data.hooks || {};
-  const list = Array.isArray(hooks.UserPromptSubmit) ? hooks.UserPromptSubmit : [];
-  const exists = list.some(group => (group.hooks || []).some(h => String(h.command || '').includes('user-prompt-submit.cjs')));
-  if (!exists) list.push(userPromptSubmitEntry());
-  hooks.UserPromptSubmit = list;
+  const changed = ensureUserPromptEntry(hooks);
   data[existingKey] = hooks;
-  return { file, data, changed: !exists };
+  return { file, data, changed };
 }
 
 function install(target, opts) {
@@ -94,12 +130,9 @@ function install(target, opts) {
     const file = path.join(home, '.claude', 'settings.json');
     const data = readJson(file) || {};
     const hooks = data.hooks || {};
-    const list = Array.isArray(hooks.UserPromptSubmit) ? hooks.UserPromptSubmit : [];
-    const exists = list.some(group => (group.hooks || []).some(h => String(h.command || '').includes('user-prompt-submit.cjs')));
-    if (!exists) list.push(userPromptSubmitEntry());
-    hooks.UserPromptSubmit = list;
+    const changed = ensureUserPromptEntry(hooks);
     data.hooks = hooks;
-    return { file, data, changed: !exists };
+    return { file, data, changed };
   }
   if (target === 'gemini') {
     return mergeHooksFile(path.join(home, '.gemini', 'settings.json'), 'hooks');
@@ -119,11 +152,16 @@ function install(target, opts) {
 }
 
 function writeConfig(opts) {
+  // Merge into an existing config so re-running with fewer flags never drops
+  // the stored key/timeout or unrelated user fields.
+  const existing = readJson(CONFIG_PATH) || {};
   const cfg = {
-    apiBase: opts.base || '', model: opts.model || '',
-    ...(opts.key ? { apiKey: opts.key } : {}),
-    ...(opts.timeout ? { timeoutMs: Number(opts.timeout) } : {}),
+    ...existing,
+    apiBase: opts.base || existing.apiBase || '',
+    model: opts.model || existing.model || '',
   };
+  if (opts.key) cfg.apiKey = opts.key;
+  if (opts.timeout) cfg.timeoutMs = Number(opts.timeout);
   if (opts.print) { return { file: CONFIG_PATH, cfg, changed: false, preview: true }; }
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
   const tmp = `${CONFIG_PATH}.tmp-${process.pid}`;
@@ -132,18 +170,30 @@ function writeConfig(opts) {
   return { file: CONFIG_PATH, cfg, changed: true };
 }
 
-function main() {
-  const opts = parseArgs(process.argv.slice(2));
+function run(argv = process.argv.slice(2)) {
+  const opts = parseArgs(argv);
   const targets = opts.targets.length ? opts.targets : ['all'];
   if (targets.includes('all')) targets.splice(0, targets.length, 'codex', 'claude', 'gemini', 'cursor', 'opencode');
   if (!opts.base || !opts.model) {
-    console.error('Usage: node install.js --target codex,claude --base https://api.example.com/v1 --model <model> [--key <key>] [--config] [--print]');
+    console.error('Usage: intent-interpreter install --target codex,claude --base https://api.example.com/v1 --model <model> [--key <key>] [--print]');
     process.exitCode = 2;
     return;
   }
   const writes = [];
   // Pure preview (`--print`) must never write anything, including the config.
   const previewOnly = opts.print || opts.dry;
+  if (previewOnly) {
+    writes.push(`[dry] runtime -> ${RUNTIME_DIR}`);
+  } else {
+    try {
+      installRuntime();
+      writes.push(`runtime -> ${RUNTIME_DIR}`);
+    } catch (error) {
+      console.error(`intent-interpreter: cannot prepare runtime: ${error?.message || error}`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   const cfgResult = writeConfig({ ...opts, print: previewOnly });
   if (!cfgResult.preview) writes.push(`config -> ${cfgResult.file}`);
   for (const target of targets) {
@@ -167,5 +217,8 @@ function main() {
   console.log('Done. Restart the AI client (or open a new session) to pick up the hook.');
 }
 
-if (require.main === module) main();
-module.exports = { parseArgs, mergeHooksFile, install, userPromptSubmitEntry, writeConfig };
+if (require.main === module) run();
+module.exports = {
+  parseArgs, mergeHooksFile, install, installRuntime, userPromptSubmitEntry, writeConfig, run,
+  paths: { CONFIG_PATH, RUNTIME_DIR, HOOK_SCRIPT },
+};
