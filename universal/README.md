@@ -33,6 +33,9 @@ npm install -g https://github.com/zexuanl070-del/dsh-intent-interpreter/releases
 intent-interpreter install --target claude --base https://api.deepseek.com/v1 --model deepseek-chat --key sk-...
 ```
 
+Or download `intent-interpreter-universal-0.3.0.tgz` from the release page and run
+`npm install -g ./intent-interpreter-universal-0.3.0.tgz` (useful when GitHub downloads are slow).
+
 - `--print` previews every write without touching disk.
 - `--timeout <ms>` sets the auxiliary call timeout (default 20000).
 - Re-running merges into existing settings and never deletes other hooks or keys.

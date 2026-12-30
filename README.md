@@ -15,10 +15,10 @@ Add the bundle directory through **Plugins** → **Add plugin**, or install from
 The DSH plugin is not published to npm yet. In DSH, open **Plugins**, enable **Custom plugin indexes** under Experimental plugins, then **Discover** → **Add index source** and paste:
 
 ```text
-https://raw.githubusercontent.com/zexuanl070-del/dsh-intent-interpreter/main/market/index.json
+https://cdn.jsdelivr.net/gh/zexuanl070-del/dsh-intent-interpreter@main/market/index.json
 ```
 
-Install **Intent Interpreter** from the list; the index pins the v0.3.0 git commit. The index file passes the official `@deepseek-ai/dsh-plugin-market-index` format-1 parser and yields the install spec `git+https://github.com/zexuanl070-del/dsh-intent-interpreter.git#93e59af9ec94dadc03b80c504589da97a94c43d0`. This route has not been installed into a live DSH profile by this repository. Details: [`market/README.md`](market/README.md).
+GitHub raw also serves the same file (`https://raw.githubusercontent.com/zexuanl070-del/dsh-intent-interpreter/main/market/index.json`) if jsDelivr is not reachable. Install **Intent Interpreter** from the list; the index pins the v0.3.0 git commit. The index file passes the official `@deepseek-ai/dsh-plugin-market-index` format-1 parser and yields the install spec `git+https://github.com/zexuanl070-del/dsh-intent-interpreter.git#93e59af9ec94dadc03b80c504589da97a94c43d0`. This route has not been installed into a live DSH profile by this repository. Details: [`market/README.md`](market/README.md).
 
 ## Configure
 
@@ -53,6 +53,8 @@ intent-interpreter install --target claude --base https://api.deepseek.com/v1 --
 # print a brief without installing a hook:
 intent-interpreter brief "help me organize my desktop by type"
 ```
+
+If fetching from GitHub fails on your network, download `intent-interpreter-universal-0.3.0.tgz` from the [release page](https://github.com/zexuanl070-del/dsh-intent-interpreter/releases/tag/v0.3.0) and install the local file: `npm install -g ./intent-interpreter-universal-0.3.0.tgz`.
 
 Once npm publishing is done, `npx intent-interpreter-universal install ...` is the shortest path. The installer copies the hook runtime into `~/.intent-interpreter/runtime/` so installs survive package-cache cleanup.
 
