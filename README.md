@@ -25,6 +25,16 @@ In the plugin's settings section, enable interpretation and optionally choose an
 
 See `CHANGELOG.md` for the tested scope. Host behavior is verified against the real `@deepseek-ai/dsh-agent-loop` 0.4.0-rc.1 in an isolated in-memory harness with a stub model; the plugin is not installed into a live profile by this repository.
 
+## Universal version (any AI CLI)
+
+Not using DSH? The same intent-brief idea ships as a zero-dependency Node hook that works with **Claude Code, Codex CLI, Gemini CLI, Cursor, OpenCode** and any client following the `UserPromptSubmit` hook contract, calling any **OpenAI-compatible** chat endpoint.
+
+```bash
+node universal/install.cjs --target codex,claude --base https://api.deepseek.com/v1 --model deepseek-chat --key sk-...
+```
+
+See [`universal/docs/README.md`](universal/docs/README.md) for platform-specific setup (including Codex's `[features].hooks = true` and hook trust step) and the verified/unverified matrix.
+
 ## License
 
 MIT
