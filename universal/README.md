@@ -16,25 +16,22 @@ Your original message is **never modified** — the brief is only appended as `a
 
 ## Quick start
 
-```bash
-npx intent-interpreter-universal install \
-  --target claude \
-  --base https://api.deepseek.com/v1 \
-  --model deepseek-chat \
-  --key sk-...
-```
-
-Other targets: `codex`, `gemini`, `cursor`, `opencode`, or `all` (comma-separate multiple). Restart the client (or open a new session) afterwards.
-
-If the npm package is not reachable yet, install the release tarball instead:
+Until `intent-interpreter-universal` is published to the npm registry, install the
+v0.3.0 release tarball (or download it from the release page and run
+`npm install -g ./intent-interpreter-universal-0.3.0.tgz`):
 
 ```bash
 npm install -g https://github.com/zexuanl070-del/dsh-intent-interpreter/releases/download/v0.3.0/intent-interpreter-universal-0.3.0.tgz
 intent-interpreter install --target claude --base https://api.deepseek.com/v1 --model deepseek-chat --key sk-...
 ```
 
-Or download `intent-interpreter-universal-0.3.0.tgz` from the release page and run
-`npm install -g ./intent-interpreter-universal-0.3.0.tgz` (useful when GitHub downloads are slow).
+Other targets: `codex`, `gemini`, `cursor`, `opencode`, or `all` (comma-separate multiple). Restart the client (or open a new session) afterwards.
+
+Once the package is published to npm, the shorter form is:
+
+```bash
+npx intent-interpreter-universal install --target claude --base https://api.deepseek.com/v1 --model deepseek-chat --key sk-...
+```
 
 - `--print` previews every write without touching disk.
 - `--timeout <ms>` sets the auxiliary call timeout (default 20000).

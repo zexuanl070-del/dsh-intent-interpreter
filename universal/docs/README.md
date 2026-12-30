@@ -8,9 +8,10 @@
 `UserPromptSubmit` hook 契约的工具）。其中只有 Codex 实测到「能被 hooks/list 发现」这一层；
 其余客户端的真实注入**未在本仓库验证**，详见文末矩阵。
 
-> 不想克隆仓库？独立 npm 包 `intent-interpreter-universal` 提供同样的能力：
-> `npx intent-interpreter-universal install --target claude --base ... --model ...`，
-> 安装后会把 hook 运行时复制到 `~/.intent-interpreter/runtime/`，不依赖 npx 缓存。
+> 不想克隆仓库？`universal/` 已打包成独立 npm 包 `intent-interpreter-universal`，但**目前还没有发布到 npm**
+> （等 npm 登录后发布）。当前可先从 v0.3.0 Release 附件下载 `intent-interpreter-universal-0.3.0.tgz`，
+> 再执行 `npm install -g ./intent-interpreter-universal-0.3.0.tgz`；装好后的 `intent-interpreter` 命令用法与下文一致。
+> 安装器会把 hook 运行时复制到 `~/.intent-interpreter/runtime/`，不依赖 npx 缓存。
 
 ## 它做什么
 
