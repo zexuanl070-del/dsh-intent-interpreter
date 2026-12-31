@@ -1,11 +1,17 @@
 /**
- * Host half of dsh-intent-interpreter for DSH 0.4.0-rc.1.
+ * Host half of dsh-intent-interpreter for DSH 0.4.0 (rc.1 / rc.2).
  * Contracts checked read-only against installed dsh-llm, dsh-agent-loop,
- * dsh-session, dsh-session-projection, dsh-settings and dsh-config-editor.
+ * dsh-session, dsh-session-projection, dsh-settings, dsh-config-editor,
+ * dsh-host-webserver and dsh-client-connection.
  *
- * The plugin adds at most one advisory user-role message after each direct
- * human message, in the same pre-step admission. Originals, attachments,
- * tools, permissions and system prompt are not changed.
+ * Two independent features live here:
+ *  1. Intent briefs — at most one advisory user-role message after each direct
+ *     human message, in the same pre-step admission. Originals, attachments,
+ *     tools, permissions and system prompt are not changed.
+ *  2. Composer prompt optimizer routes — POST /api/intent-interpreter/optimize
+ *     (NDJSON stream) and GET /api/intent-interpreter/models. They rewrite the
+ *     user's draft only when the user clicks the button, never send a message,
+ *     and never store the draft or result.
  */
 import z from '@deepseek-ai/schemastery';
 import { z as zod } from 'zod';
@@ -13,9 +19,19 @@ import {
   BRIEF_SOURCE, PROJECTION_KEY, LIMITS, shouldTranslate, isHumanMessage, originalText,
   describeAttachments, buildSystemPrompt, parseModelOutput, renderBriefMessage, renderFailureMessage,
 } from './src/core.js';
+import {
+  OPTIMIZE_LIMITS, OPTIMIZE_LANGUAGES, normalizeOptimizeRequest, buildOptimizeMessages,
+  classifyFinish, normalizeUsage, createNdjsonParser,
+} from './src/optimize-core.js';
 
 export const name = 'intent-interpreter';
 export const inject = ['llm', 'sessionProjections'];
+
+/** Exact host routes used by the composer optimizer panel. */
+export const ROUTES = Object.freeze({
+  optimize: '/api/intent-interpreter/optimize',
+  models: '/api/intent-interpreter/models',
+});
 
 export function makeConfigSchema(limit = LIMITS) {
   return z.object({
@@ -24,6 +40,10 @@ export function makeConfigSchema(limit = LIMITS) {
     model: z.string().default('').volatile(),
     timeoutMs: z.number().default(limit.timeoutMs).min(limit.minTimeoutMs).max(limit.maxTimeoutMs).step(1).volatile(),
     maxOutputTokens: z.number().default(limit.maxOutputTokens).min(limit.minMaxOutputTokens).max(limit.maxMaxOutputTokens).step(1).volatile(),
+    optimizeEnabled: z.boolean().default(true).volatile(),
+    optimizeProvider: z.string().default('').volatile(),
+    optimizeModel: z.string().default('').volatile(),
+    optimizeLanguage: z.string().default('auto').volatile(),
   });
 }
 export const Config = makeConfigSchema();
@@ -41,6 +61,10 @@ export function readConfig(cfg = {}) {
     model: typeof get('model', '') === 'string' ? get('model', '') : '',
     timeoutMs: Number(get('timeoutMs', LIMITS.timeoutMs)),
     maxOutputTokens: Number(get('maxOutputTokens', LIMITS.maxOutputTokens)),
+    optimizeEnabled: get('optimizeEnabled', true) === true,
+    optimizeProvider: typeof get('optimizeProvider', '') === 'string' ? get('optimizeProvider', '') : '',
+    optimizeModel: typeof get('optimizeModel', '') === 'string' ? get('optimizeModel', '') : '',
+    optimizeLanguage: OPTIMIZE_LANGUAGES.includes(get('optimizeLanguage', 'auto')) ? get('optimizeLanguage', 'auto') : 'auto',
   };
 }
 
@@ -251,6 +275,11 @@ export async function apply(ctx, rawConfig = {}) {
   const projection = await ctx.sessionProjections.register(makeProjectionDefinition());
   ctx.effect(() => async () => { await projection.dispose?.(); }, 'intent-interpreter: projection');
 
+  // Composer optimizer routes are optional: a deployment without a web server
+  // (headless/CLI) still gets intent briefs and simply has no optimizer panel.
+  try { registerOptimizeRoutes(ctx, rawConfig); }
+  catch (error) { ctx.logger?.warn?.('intent-interpreter: optimizer routes unavailable: ' + (error?.message ?? String(error))); }
+
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next();
     if (decision.kind !== 'enter' || payload.signal.aborted) return decision;
@@ -288,4 +317,255 @@ export async function apply(ctx, rawConfig = {}) {
     }
     return { ...decision, messages: out };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Composer prompt optimizer: host-side routes
+// ---------------------------------------------------------------------------
+
+const OPTIMIZE_ERRORS = {
+  NO_MODEL: '当前没有可用的模型。请先在设置里选择模型。',
+  INVALID_ROUTE: '优化器的 provider 和 model 必须同时设置，或都留空。',
+  DISABLED: '提示词优化已在设置里关闭。',
+  ABORTED: '已取消。',
+  TIMEOUT: '模型响应超时，未写回。',
+  MODEL_ERROR: '模型调用失败。',
+};
+
+/** Normalize a provider/model pair from config or a request. */
+function pairOf(provider, model) {
+  const p = typeof provider === 'string' ? provider.trim() : '';
+  const m = typeof model === 'string' ? model.trim() : '';
+  if (Boolean(p) !== Boolean(m)) return { kind: 'invalid-route' };
+  return p && m ? { kind: 'ok', provider: p, model: m } : { kind: 'empty' };
+}
+
+/**
+ * Resolve the optimizer route in a fixed order with no client-supplied URLs:
+ *  1. explicit optimizer config (optimizeProvider + optimizeModel)
+ *  2. request provider/model (the user's pick in the panel)
+ *  3. the session's current model selection, passed by the client
+ *  4. the host's default model selection (`ctx.agentDefaultModel`)
+ *  5. the first model of the first provider that lists one
+ * A half-configured optimizer pair is an error, never silently ignored.
+ * `listProviders`/`listModels` are injected so tests can use fakes.
+ */
+export async function resolveOptimizeRoute({ config, request, sessionSelection, defaultSelection, llm }) {
+  if (config?.optimizeProvider || config?.optimizeModel) {
+    const configured = pairOf(config.optimizeProvider, config.optimizeModel);
+    if (configured.kind === 'invalid-route') return { kind: 'invalid-route' };
+    return configured;
+  }
+  const picked = pairOf(request?.provider, request?.model);
+  if (picked.kind === 'invalid-route') return { kind: 'invalid-route' };
+  if (picked.kind === 'ok') return picked;
+  const session = pairOf(sessionSelection?.provider, sessionSelection?.model);
+  if (session.kind === 'ok') return session;
+  const fallback = pairOf(defaultSelection?.provider, defaultSelection?.model);
+  if (fallback.kind === 'ok') return fallback;
+  if (!llm) return { kind: 'no-model' };
+  let providers = [];
+  try { providers = typeof llm.listProviders === 'function' ? await llm.listProviders() ?? [] : []; } catch { providers = []; }
+  for (const provider of providers) {
+    const id = typeof provider === 'string' ? provider : provider?.id;
+    if (!id) continue;
+    try {
+      const models = typeof llm.listModels === 'function' ? await llm.listModels(id) ?? [] : [];
+      const first = Array.isArray(models) ? models[0] : undefined;
+      if (first?.id) return { kind: 'ok', provider: id, model: first.id };
+    } catch { /* one provider failing to list must not hide the others */ }
+  }
+  return { kind: 'no-model' };
+}
+
+function jsonHeaders(extra = {}) {
+  return { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extra };
+}
+
+function sendJson(res, status, body) {
+  if (res.writableEnded || res.destroyed) return;
+  res.writeHead(status, jsonHeaders());
+  res.end(JSON.stringify(body));
+}
+
+/** Read a bounded JSON body from a node:http request. */
+export async function readJsonBody(req, maxBytes = OPTIMIZE_LIMITS.maxRequestBytes) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBytes) return { ok: false, status: 413, code: 'BODY_TOO_LONG', message: '请求体过大。' };
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (!raw.trim()) return { ok: false, status: 400, code: 'BAD_JSON', message: '请求体为空。' };
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, status: 400, code: 'BAD_JSON', message: '请求体必须是 JSON 对象。' };
+    return { ok: true, body: parsed };
+  } catch {
+    return { ok: false, status: 400, code: 'BAD_JSON', message: '请求体不是合法 JSON。' };
+  }
+}
+
+/**
+ * Build the GET /models handler. Failures from one provider are skipped so a
+ * single unavailable provider never empties the whole picker.
+ */
+export function createModelsHandler({ llm, defaultSelection, getConfig } = {}) {
+  return async function modelsHandler(req, res) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      sendJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: '只支持 GET。' } });
+      return;
+    }
+    const groups = [];
+    let providers = [];
+    try { providers = typeof llm?.listProviders === 'function' ? await llm.listProviders() ?? [] : []; } catch { providers = []; }
+    for (const provider of providers) {
+      const id = typeof provider === 'string' ? provider : provider?.id;
+      if (!id) continue;
+      try {
+        const models = typeof llm?.listModels === 'function' ? await llm.listModels(id) ?? [] : [];
+        groups.push({
+          provider: id, name: typeof provider?.name === 'string' ? provider.name : id,
+          models: (Array.isArray(models) ? models : []).filter(m => typeof m?.id === 'string').map(m => ({ id: m.id, name: typeof m.name === 'string' ? m.name : m.id })),
+        });
+      } catch { /* skip this provider */ }
+    }
+    let current = null;
+    try {
+      const cur = typeof defaultSelection === 'function' ? defaultSelection() : defaultSelection;
+      if (cur && typeof cur.provider === 'string' && typeof cur.model === 'string') current = { provider: cur.provider, model: cur.model };
+    } catch { current = null; }
+    const cfg = getConfig?.();
+    sendJson(res, 200, {
+      ok: true, current,
+      optimizer: cfg ? { enabled: cfg.optimizeEnabled, provider: cfg.optimizeProvider, model: cfg.optimizeModel, language: cfg.optimizeLanguage } : null,
+      groups,
+    });
+  };
+}
+
+/**
+ * Build the POST /optimize handler: NDJSON event stream.
+ *   {"type":"meta","route":"p/m","mode":"concise"}         first
+ *   {"type":"delta","text":"..."}                         repeated
+ *   {"type":"usage","usage":{...}}                        when reported
+ *   {"type":"done","elapsedMs":123} | {"type":"error","code":"...","message":"..."}
+ * Validation failures answer plain JSON with the proper status (400/405/413),
+ * before any streaming headers are written.
+ */
+export function createOptimizeHandler({ llm, getConfig, getDefaultSelection, timeoutMs = OPTIMIZE_LIMITS.timeoutMs, minTimeoutMs = OPTIMIZE_LIMITS.minTimeoutMs } = {}) {
+  return async function optimizeHandler(req, res) {
+    if (req.method !== 'POST') { sendJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: '只支持 POST。' } }); return; }
+    const contentType = String(req.headers?.['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') { sendJson(res, 415, { ok: false, error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'Content-Type 必须是 application/json。' } }); return; }
+    const body = await readJsonBody(req);
+    if (!body.ok) { sendJson(res, body.status, { ok: false, error: { code: body.code, message: body.message } }); return; }
+    const cfg = getConfig?.() ?? {};
+    if (cfg.optimizeEnabled === false) { sendJson(res, 403, { ok: false, error: { code: 'DISABLED', message: OPTIMIZE_ERRORS.DISABLED } }); return; }
+    const normalized = normalizeOptimizeRequest(body.body);
+    if (!normalized.ok) { sendJson(res, 400, { ok: false, error: normalized.error }); return; }
+    const request = normalized.request;
+    if (cfg.optimizeLanguage && request.language === 'auto' && cfg.optimizeLanguage !== 'auto') request.language = cfg.optimizeLanguage;
+    const route = await resolveOptimizeRoute({
+      config: cfg, request, sessionSelection: body.body.sessionSelection,
+      defaultSelection: typeof getDefaultSelection === 'function' ? getDefaultSelection() : undefined, llm,
+    });
+    if (route.kind !== 'ok') {
+      sendJson(res, 200, { ok: false, error: { code: route.kind === 'no-model' ? 'NO_MODEL' : 'INVALID_ROUTE', message: route.kind === 'no-model' ? OPTIMIZE_ERRORS.NO_MODEL : OPTIMIZE_ERRORS.INVALID_ROUTE } });
+      return;
+    }
+    const messages = buildOptimizeMessages(request, request.resolvedMode);
+    const controller = new AbortController();
+    let finished = false;
+    const onClose = () => { if (!finished) controller.abort(); };
+    res.on('close', onClose);
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+    const send = event => {
+      if (res.writableEnded || res.destroyed) return false;
+      try { res.write(JSON.stringify(event) + '\n'); return true; } catch { return false; }
+    };
+    send({ type: 'meta', route: `${route.provider}/${route.model}`, mode: request.resolvedMode });
+    const startedAt = Date.now();
+    let raw = '';
+    let usage = null;
+    let finish = null;
+    let failure = null;
+    const timer = setTimeout(() => controller.abort(new Error('timeout')), Math.max(minTimeoutMs, Number(timeoutMs) || OPTIMIZE_LIMITS.timeoutMs));
+    timer.unref?.();
+    try {
+      const stream = llm.stream({
+        provider: route.provider, model: route.model,
+        system: messages[0].content[0].text,
+        messages: [{ role: 'user', content: [{ type: 'text', text: messages[1].content[0].text }] }],
+        maxTokens: OPTIMIZE_LIMITS.maxOutputTokens,
+        signal: controller.signal,
+      });
+      for await (const chunk of stream) {
+        if (controller.signal.aborted) break;
+        if (!chunk || typeof chunk !== 'object') continue;
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') { raw += chunk.text; send({ type: 'delta', text: chunk.text }); }
+        else if (chunk.type === 'usage') { usage = normalizeUsage(chunk.usage) ?? usage; }
+        else if (chunk.type === 'finish') { finish = chunk.reason ?? null; }
+      }
+    } catch (error) {
+      failure = { code: controller.signal.aborted ? 'ABORTED' : 'MODEL_ERROR', message: controller.signal.aborted ? OPTIMIZE_ERRORS.ABORTED : (error?.message ? String(error.message).slice(0, 300) : OPTIMIZE_ERRORS.MODEL_ERROR) };
+    } finally {
+      clearTimeout(timer);
+      res.removeListener?.('close', onClose);
+    }
+    finished = true;
+    if (!failure) {
+      if (controller.signal.aborted) {
+        const timedOut = controller.signal.reason?.message === 'timeout';
+        failure = { code: timedOut ? 'TIMEOUT' : 'ABORTED', message: timedOut ? OPTIMIZE_ERRORS.TIMEOUT : OPTIMIZE_ERRORS.ABORTED };
+      } else {
+        const bad = classifyFinish(finish);
+        if (bad) failure = bad;
+      }
+    }
+    if (failure) {
+      send({ type: 'error', code: failure.code, message: failure.message });
+    } else {
+      if (usage) send({ type: 'usage', usage });
+      send({ type: 'done', elapsedMs: Date.now() - startedAt });
+    }
+    if (!res.writableEnded) res.end();
+  };
+}
+
+/**
+ * Register the optimizer routes when this composition has a web server.
+ * `auth: 'required'` is the WebServer's own gate; when a `connection` service is
+ * present its `requestRejection` is applied too (same dual fence as other
+ * community plugins for both browser and 0.2-era hosts).
+ */
+export function registerOptimizeRoutes(ctx, rawConfig) {
+  const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : ctx.webServer;
+  if (typeof webServer?.register !== 'function') return false;
+  const getConfig = () => readConfig(rawConfig);
+  const getDefaultSelection = () => {
+    try { return ctx.get?.('agentDefaultModel')?.currentSelection?.() ?? undefined; } catch { return undefined; }
+  };
+  const guarded = handler => async (req, res) => {
+    try {
+      const connection = typeof ctx.get === 'function' ? ctx.get('connection') : ctx.connection;
+      const rejection = typeof connection?.requestRejection === 'function' ? connection.requestRejection(req) : undefined;
+      if (rejection !== undefined) { res.statusCode = rejection; res.end(); return; }
+      await handler(req, res);
+    } catch (error) {
+      ctx.logger?.warn?.('intent-interpreter: optimizer route failed: ' + (error?.message ?? String(error)));
+      if (!res.headersSent) sendJson(res, 500, { ok: false, error: { code: 'INTERNAL', message: '服务端错误。' } });
+      else if (!res.writableEnded) res.end();
+    }
+  };
+  const models = guarded(createModelsHandler({ llm: ctx.llm, getConfig, defaultSelection: () => getDefaultSelection() }));
+  const optimize = guarded(createOptimizeHandler({ llm: ctx.llm, getConfig, getDefaultSelection }));
+  const disposers = [
+    webServer.register({ kind: 'exact', path: ROUTES.models, auth: 'required', handler: models }),
+    webServer.register({ kind: 'exact', path: ROUTES.optimize, auth: 'required', handler: optimize }),
+  ];
+  ctx.effect(() => () => { for (const dispose of disposers) { try { dispose?.(); } catch { /* already gone */ } } }, 'intent-interpreter: optimizer routes');
+  return true;
 }

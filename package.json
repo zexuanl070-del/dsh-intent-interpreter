@@ -64,7 +64,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "node scripts/check-package.mjs",
-    "test": "node --test test/core.test.mjs test/optimize-core.test.mjs test/host.test.mjs test/package.test.mjs",
+    "test": "node --test test/core.test.mjs test/optimize-core.test.mjs test/routes.test.mjs test/host.test.mjs test/package.test.mjs",
     "test:ui": "node test/ui.test.mjs",
     "test:all": "npm run build && npm test && npm run test:ui && npm run test:universal",
     "test:universal": "node --test universal/test/refine.test.mjs universal/test/hook.test.mjs universal/test/install.test.mjs",
