@@ -1,7 +1,10 @@
 /**
- * Minimal, in-memory DSH contract fixture for dsh-intent-interpreter's browser
- * half. Stands in only for slots, locale, and configForms. Real React 19 is
- * supplied by the test. Nothing touches a DSH profile or makes network calls.
+ * Minimal, in-memory DSH 0.4.0 contract fixture for dsh-intent-interpreter's
+ * browser half. Stands in for slots (composer input.right / input.overlay /
+ * composer.dock / settings.section), locale, configForms, useInput and
+ * inputActions. Real React 19 is supplied by the test. Nothing touches a DSH
+ * profile and no real network is used: fetch is intercepted for the two
+ * intent-interpreter routes.
  */
 (function () {
   'use strict';
@@ -12,7 +15,10 @@
 
   const fixture = {
     locale: 'zh',
-    config: { enabled: true, provider: '', model: '' },
+    config: {
+      enabled: true, provider: '', model: '',
+      optimizeEnabled: true, optimizeProvider: '', optimizeModel: '', optimizeLanguage: 'auto',
+    },
     registrations: [],
     disposers: [],
     localeSubscribers: new Set(),
@@ -20,8 +26,57 @@
     saves: [],
     root: null,
     pluginExports: null,
+    // Composer input state (mirrors InputState from DSH 0.4.0).
+    input: { draft: '', draftRev: 1, phase: 'plain', occurrences: [], attachmentIds: [], queue: [] },
+    inputSubscribers: new Set(),
+    inputActionsLog: [],
+    applyAttempts: [],
+    // Scripted optimize responses for fetch mock: array of {ok, status, json?, chunks?, delayMs?}.
+    optimizeQueue: [],
+    optimizeRequests: [],
+    failModels: false,
+    modelsBody: {
+      ok: true, current: { provider: 'deepseek', model: 'deepseek-flash' },
+      optimizer: { enabled: true, provider: '', model: '', language: 'auto' },
+      groups: [
+        { provider: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash' }, { id: 'deepseek-pro', name: 'DeepSeek Pro' }] },
+        { provider: 'test', name: 'Test', models: [{ id: 'fast', name: 'Fast' }] },
+      ],
+    },
   };
 
+  // ---------- input state store ----------
+  function setInput(patch) {
+    const next = { ...fixture.input, ...patch };
+    if (patch.draft !== undefined && patch.draft !== fixture.input.draft) {
+      fixture.input.draftRev = (patch.draftRev !== undefined ? patch.draftRev : fixture.input.draftRev + 1);
+      next.draftRev = fixture.input.draftRev;
+    }
+    fixture.input = next;
+    for (const listener of [...fixture.inputSubscribers]) listener();
+  }
+  const inputActions = {
+    captureInsertion() { return { draftRev: fixture.input.draftRev, selection: { from: fixture.input.draft.length, to: fixture.input.draft.length } }; },
+    insertText(text, span) {
+      fixture.inputActionsLog.push({ op: 'insertText', text, span });
+      if (!span || span.draftRev !== fixture.input.draftRev) return false;
+      if (fixture.input.phase !== 'plain') return false;
+      setInput({ draft: text });
+      return true;
+    },
+    setDraft(text) {
+      fixture.inputActionsLog.push({ op: 'setDraft', text });
+      setInput({ draft: text });
+    },
+    submit() { fixture.inputActionsLog.push({ op: 'submit' }); },
+  };
+  const useInput = selector => React.useSyncExternalStore(
+    listener => { fixture.inputSubscribers.add(listener); return () => fixture.inputSubscribers.delete(listener); },
+    () => selector ? selector(fixture.input) : fixture.input,
+    () => selector ? selector(fixture.input) : fixture.input,
+  );
+
+  // ---------- locale ----------
   const en = {}, zh = {};
   const localeService = {
     getSnapshot: () => ({ active: fixture.locale }),
@@ -40,6 +95,7 @@
     setActive(id) { fixture.locale = id; fixture.localeSubscribers.forEach(listener => listener()); },
   };
 
+  // ---------- slots ----------
   const slots = {
     inject(key, callback) {
       const dispose = callback();
@@ -52,6 +108,7 @@
     },
   };
 
+  // ---------- configForms ----------
   const configForms = {
     get(ns) {
       const form = {
@@ -68,8 +125,40 @@
     },
   };
 
+  // ---------- fetch mock: only the two plugin routes ----------
+  const encoder = new TextEncoder();
+  function streamFrom(events, delayMs) {
+    return new ReadableStream({
+      async start(controller) {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        if (delayMs) await sleep(delayMs);
+        for (const event of events) { controller.enqueue(encoder.encode(JSON.stringify(event) + '\n')); if (delayMs) await sleep(10); }
+        controller.close();
+      },
+    });
+  }
+  const originalFetch = window.fetch.bind(window);
+  window.fetch = async (url, init = {}) => {
+    const target = String(url);
+    if (target.includes('/api/intent-interpreter/optimize')) {
+      fixture.optimizeRequests.push({ url: target, method: init.method || 'GET', headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
+      const scripted = fixture.optimizeQueue.shift() || { ok: false, status: 500, json: { ok: false, error: { code: 'INTERNAL', message: 'no scripted response' } } };
+      if (scripted.promise) await scripted.promise;
+      if (!scripted.ok) return new Response(JSON.stringify(scripted.json ?? {}), { status: scripted.status ?? 500, headers: { 'content-type': 'application/json' } });
+      if (scripted.json) return new Response(JSON.stringify(scripted.json), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(streamFrom(scripted.events ?? [], scripted.delayMs ?? 0), { status: 200, headers: { 'content-type': 'application/x-ndjson' } });
+    }
+    if (target.includes('/api/intent-interpreter/models')) {
+      if (fixture.failModels) throw new Error('network down');
+      return new Response(JSON.stringify(fixture.modelsBody), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (scriptedUnknown(target)) return new Response('not found', { status: 404 });
+    return originalFetch(url, init);
+  };
+  function scriptedUnknown() { return true; }
+
   const ctx = {
-    effect(fn) { const dispose = fn(); if (typeof dispose === 'function') fixture.disposers.push(dispose); return dispose; },
+    effect(fn) { const cleanup = fn(); if (typeof cleanup === 'function') fixture.disposers.push(cleanup); return cleanup; },
     locale: localeService,
     slots,
     configForms,
@@ -79,44 +168,82 @@
 
   function makeHarness() {
     return function Harness() {
-      const locale = React.useSyncExternalStore(
+      React.useSyncExternalStore(
         listener => localeService.subscribe(listener),
         () => fixture.locale, () => fixture.locale,
       );
+      const t = key => (fixture.locale === 'en' ? en : zh)[key] ?? key;
       const section = fixture.registrations.find(r => r.name === 'settings.section');
-      const dock = fixture.registrations.find(r => r.name === 'conversation.composer.dock');
+      const docks = fixture.registrations.filter(r => r.name === 'conversation.composer.dock');
+      const right = fixture.registrations.find(r => r.name === 'conversation.input.right');
+      const overlay = fixture.registrations.find(r => r.name === 'conversation.input.overlay');
+      // DSH merges a slot registration's inject() result into the component props.
+      const injected = (r, extra = {}) => ({ ...(typeof r.options.inject === 'function' ? r.options.inject() : {}), ...extra });
+      // (DSH flattens a slot's inject() result into component props, exactly as above.)
       return h('div', { className: 'fixture-root' },
-        section && h('section', { className: 'fixture-section' },
+        section && h('section', { className: 'fixture-section', 'data-fixture': 'settings' },
           h('h2', null, 'Settings'),
-          h(section.component, {
-            t: key => (fixture.locale === 'en' ? en : zh)[key] ?? key,
-            hooks: {
-              hostState: { getSnapshot: () => ({ ...fixture.config }), subscribe: listener => { fixture.configSubscribers.add(listener); return () => fixture.configSubscribers.delete(listener); } },
-              saveSettings: async (ops, revision) => configForms.get('intent-interpreter').mutate(ops, revision),
-            },
-          }),
+          h(section.component, injected(section, { t })),
         ),
-        dock && h('section', { className: 'fixture-section' },
+        h('section', { className: 'fixture-section', 'data-fixture': 'dock' },
           h('h2', null, 'Dock'),
-          h(dock.component, {
-            t: key => (fixture.locale === 'en' ? en : zh)[key] ?? key,
-            useProjection: () => ({ latest: { status: 'ok', kind: 'build', intent: '整理桌面', explicit: [], inferred: [], unknowns: [], acceptance: [], ambiguities: [], route: 'test/fast' }, okCount: 1, fallbackCount: 0 }),
-          }),
+          ...docks.map((dock, i) => h(React.Fragment, { key: dock.id || i },
+            dock.id === 'intent-interpreter-undo'
+              ? h(dock.component, injected(dock, { t, useInput, inputActions }))
+              : h(dock.component, injected(dock, { t, useProjection: () => fixture.projection })),
+          )),
+        ),
+        right && h('section', { className: 'fixture-section', 'data-fixture': 'composer' },
+          h('h2', null, 'Composer'),
+          h('div', { className: 'fixture-composer', 'data-composer-card': 'true' },
+            h('div', { className: 'fixture-overlay-anchor', 'data-composer-overlay': 'true' },
+              overlay && h(overlay.component, injected(overlay, { t, useInput, inputActions })),
+            ),
+            h('textarea', { className: 'fixture-draft', value: fixture.input.draft, readOnly: true, 'aria-label': 'draft' }),
+            h('div', { className: 'fixture-toolbar' },
+              h(right.component, injected(right, { t, useInput, inputActions })),
+            ),
+          ),
         ),
       );
     };
   }
 
+  fixture.projection = { latest: { status: 'ok', kind: 'build', intent: '按类型整理桌面', explicit: ['按类型'], inferred: ['不删除文件'], unknowns: [], acceptance: ['桌面文件已归类'], ambiguities: ['整理可能指归档或清理'], route: 'test/fast' }, okCount: 1, fallbackCount: 0 };
+
   window.__fixture = {
     get registrations() { return fixture.registrations; },
     get saves() { return fixture.saves; },
+    get input() { return fixture.input; },
+    get inputActionsLog() { return fixture.inputActionsLog; },
+    get optimizeRequests() { return fixture.optimizeRequests; },
+    get projection() { return fixture.projection; },
+    set projection(v) { fixture.projection = v; },
+    setInput,
+    setConfig(patch) { Object.assign(fixture.config, patch); fixture.configSubscribers.forEach(listener => listener()); },
+    setLocale(id) { localeService.setActive(id); },
+    queueOptimize(responses) { fixture.optimizeQueue.push(...responses); },
+    setFailModels(v) { fixture.failModels = v; },
+    draftState() {
+      return {
+        registrations: fixture.registrations.map(r => ({ name: r.name, id: r.id, order: r.options.order })),
+        input: fixture.input,
+        inputActionsLog: fixture.inputActionsLog,
+        optimizeRequests: fixture.optimizeRequests,
+        saves: fixture.saves,
+      };
+    },
+    resetLog() { fixture.inputActionsLog.length = 0; fixture.optimizeRequests.length = 0; fixture.saves.length = 0; },
     load() {
       const entry = window.__plugin;
       if (!entry || entry.id !== 'dsh-intent-interpreter') throw new Error('plugin bundle was not registered');
       const exports = entry.factory(id => {
+        if (id === '@deepseek-ai/dsh-client-ui-slots/client') return reactShim;
         if (id === 'react') return React;
+        if (id === 'react-dom') return ReactDOM;
         throw new Error(`unexpected external module: ${id}`);
       });
+      const reactShim = {};
       exports.apply(ctx);
       fixture.pluginExports = exports;
       const rootEl = document.getElementById('root');
@@ -125,7 +252,6 @@
       fixture.root.render(h(makeHarness()));
       return true;
     },
-    setLocale(id) { localeService.setActive(id); },
     dispose() {
       if (fixture.root) { fixture.root.unmount(); fixture.root = null; }
       for (const dispose of fixture.disposers.splice(0)) { if (typeof dispose === 'function') dispose(); }

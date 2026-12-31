@@ -31,6 +31,12 @@ assert.ok(client.includes('window.__ModuleLoader__.load'));
 assert.ok(client.includes('dsh-intent-interpreter'));
 // The browser bundle must not import host-only runtime modules or credentials.
 assert.ok(!/require\(['"]@deepseek-ai\/dsh-(llm|session|agent-loop|session-projection|session-store)['"]\)/.test(client));
+// The optimizer UI talks to the host only through its two same-origin routes.
+assert.ok(client.includes('/api/intent-interpreter/optimize'));
+assert.ok(client.includes('/api/intent-interpreter/models'));
+assert.ok(/require\(['"]react-dom['"]\)/.test(client), 'client bundle must require the host-provided react-dom for its portal');
+// src/optimize-core.js is imported by index.js and client and must ship in the package.
+assert.ok(pkg.files.some(pattern => pattern === 'src/*.js'));
 assert.ok(!/(?:api[_-]?key|password|secret)\s*[:=]/i.test(client));
 
 // Every relative import from the host entry (index.js) must be covered by `files`.

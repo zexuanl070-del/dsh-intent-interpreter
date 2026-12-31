@@ -18,7 +18,7 @@ const result = await build({
   jsx: 'transform',
   jsxFactory: 'React.createElement',
   jsxFragment: 'React.Fragment',
-  external: ['react', '@deepseek-ai/*'],
+  external: ['react', 'react-dom', '@deepseek-ai/*'],
   logLevel: 'warning',
 });
 if (result.errors.length > 0) {

@@ -216,11 +216,15 @@ export function normalizeModelCatalog(value) {
   const groups = [];
   if (Array.isArray(value.groups)) {
     for (const group of value.groups.slice(0, 100)) {
-      if (typeof group?.id !== 'string' || !Array.isArray(group.models)) continue;
+      // The host route names the provider field `provider`; older fixtures and
+      // callers used `id`. Accept either so the settings picker never silently
+      // falls back to free-text inputs.
+      const groupId = typeof group?.id === 'string' ? group.id : (typeof group?.provider === 'string' ? group.provider : null);
+      if (groupId === null || !Array.isArray(group.models)) continue;
       const models = group.models.slice(0, 500).flatMap(model => typeof model?.id === 'string' ? [{
         id: model.id, name: typeof model.name === 'string' ? model.name : model.id,
       }] : []);
-      groups.push({ id: group.id, name: typeof group.name === 'string' ? group.name : group.id, models });
+      groups.push({ id: groupId, name: typeof group.name === 'string' ? group.name : groupId, models });
     }
   }
   return { groups };
@@ -233,6 +237,10 @@ export function normalizeHostState(value) {
     enabled: value.enabled === true,
     provider: typeof value.provider === 'string' ? value.provider : '',
     model: typeof value.model === 'string' ? value.model : '',
+    optimizeEnabled: value.optimizeEnabled !== false,
+    optimizeProvider: typeof value.optimizeProvider === 'string' ? value.optimizeProvider : '',
+    optimizeModel: typeof value.optimizeModel === 'string' ? value.optimizeModel : '',
+    optimizeLanguage: ['auto', 'zh', 'en'].includes(value.optimizeLanguage) ? value.optimizeLanguage : 'auto',
     revision: Number.isSafeInteger(value.revision) ? value.revision : null,
     writeError: typeof value.writeError === 'string' ? value.writeError : '',
   };
