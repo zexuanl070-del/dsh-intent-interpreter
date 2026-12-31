@@ -29,7 +29,7 @@
         "en": "Appends a structured, advisory intent brief after each direct human message without rewriting the original; includes a zero-dependency universal UserPromptSubmit hook for Claude Code, Codex, Gemini CLI, Cursor, and OpenCode.",
         "zh": "在每条人类消息后追加一份结构化「意图理解单」，原话不改；附带零依赖通用 UserPromptSubmit hook，可用于 Claude Code、Codex、Gemini CLI、Cursor、OpenCode。"
       },
-    "icon": "https://cdn.jsdelivr.net/gh/zexuanl070-del/dsh-intent-interpreter@93e59af9ec94dadc03b80c504589da97a94c43d0/icon.svg",
+      "icon": "https://cdn.jsdelivr.net/gh/zexuanl070-del/dsh-intent-interpreter@828af2a6d252201a878106fc77e9032a97301b3f/icon.svg",
       "author": "zexuanl070-del",
       "homepage": "https://github.com/zexuanl070-del/dsh-intent-interpreter#readme",
       "repository": {
@@ -40,12 +40,12 @@
       },
       "versions": [
         {
-          "version": "0.3.0",
-          "publishTimestamp": 1798642688,
+          "version": "0.4.0",
+          "publishTimestamp": 1798691123,
           "source": {
             "type": "git",
             "url": "https://github.com/zexuanl070-del/dsh-intent-interpreter",
-            "commit": "93e59af9ec94dadc03b80c504589da97a94c43d0"
+            "commit": "828af2a6d252201a878106fc77e9032a97301b3f"
           },
           "engines": {
             "dsh": "^0.4.0-rc.1"
