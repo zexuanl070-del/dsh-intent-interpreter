@@ -22,8 +22,9 @@ commit-pinned **git** source because the DSH plugin package is not on npm yet.
 
 The index is validated with `@deepseek-ai/dsh-plugin-market-index` (`parseMarketIndex`).
 The jsDelivr URL above was checked to return HTTP 200 with no redirects.
-The install point for this entry is the v0.3.0 commit. This route installs from
-GitHub source; no npm package is required for the DSH plugin itself.
+The install point for this entry is the v0.4.0 commit
+(`828af2a6d252201a878106fc77e9032a97301b3f`). This route installs from GitHub
+source; no npm package is required for the DSH plugin itself.
 
 The universal CLI package (`intent-interpreter-universal`) is a separate Node tool
 for other AI CLIs and is not part of this DSH index.
