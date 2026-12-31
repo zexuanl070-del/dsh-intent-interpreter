@@ -23,3 +23,34 @@
 - Installer now copies the hook and core into `~/.intent-interpreter/runtime/` (override `INTENT_HOME`) and points client hook commands there, so installs made via `npx` survive npx cache eviction; reinstalling updates a stale command in place.
 - Installer merges into an existing `~/.intent-interpreter.json` instead of overwriting it (keeps a stored `apiKey`/`timeoutMs`; still mode 0600).
 - Universal tests now 16 (5 core + 4 hook + 7 installer/CLI), all isolated with a temporary HOME and local mock endpoint; verified `npm pack`, install into an isolated prefix, and `npx` from the local tarball.
+
+## 0.4.0
+
+### Added — composer prompt optimizer
+
+- ✨ **Optimize** button in the composer (`conversation.input.right`): rewrites the current draft into a clearer prompt. The result panel (`conversation.input.overlay`, portalled to `document.body`) streams the rewrite, shows the model, elapsed time and token usage, and lets you **Replace draft / Copy / Discard** — it never auto-sends.
+- Five modes: **Auto** (heuristic), **Concise**, **Structured**, **Expand**, **Iterate** (requires a change note). Output language: auto / Chinese / English.
+- Safe write-back: replacement uses `insertText` with a captured draft span (`draftRev` checked). If the draft changes while the stream is running the plugin does not overwrite it; you get an explicit **Overwrite draft** choice. Drafts with `@` references can only be copied. Results that lose a `{{variable}}`, a fenced code block or a URL are flagged and never written back.
+- **Undo** in the composer dock restores the pre-replacement draft (30-second window, or disappears once you edit).
+- Host routes: `POST /api/intent-interpreter/optimize` (NDJSON stream: `meta` / `delta` / `usage` / `done` | `error`) and `GET /api/intent-interpreter/models`. Registered as exact `auth: "required"` routes with the `connection.requestRejection` fence when that service exists; absent web server → routes skipped, briefs unaffected. No tools exposed; draft and result are never stored or logged.
+- Route resolution: optimizer config → request pick → session selection → default model → first listed model. A half-configured optimizer pair is an explicit error.
+- Settings: two toggles, model pickers from the live catalog (free-text fallback when unavailable), default output language; writes go through `configForms` and its revision CAS. New config fields: `optimizeEnabled`, `optimizeProvider`, `optimizeModel`, `optimizeLanguage`.
+
+### Improved — intent brief
+
+- The composer dock is now expandable into a card showing every field (`explicit / inferred / unknowns / acceptance / ambiguities`, model route, counters).
+- Behaviour of the brief itself is unchanged (advisory, original untouched, strict validation, silent fallback).
+
+### Compatibility & fixes
+
+- Verified against **real `@deepseek-ai/dsh-agent-loop` 0.4.0-rc.2** modules (in an isolated in-memory harness with a stub model; no profile is touched). `test/harness.mjs` now resolves the runtime from `DSH_RUNTIME_DIR`, `.work/dsh-runtime` (installed by `scripts/install-test-runtime.mjs`), or `DSH_INSTALL_DIR`.
+- Fixed the settings save path to read the slot-injected top-level `saveSettings` prop (the old fixture masked this).
+- `normalizeModelCatalog` accepts the host's `provider` field.
+- Dark mode: settings and dock text now use the theme tokens explicitly.
+- Test totals: 78 Node tests (core 14 + optimize-core 14 + routes 15 + host 11 + package 8 + universal 16) and 48 browser UI checks.
+
+### Known limits
+
+- Not yet verified inside a live Desktop session (the UI test runs the built bundle against an in-memory 0.4.0 contract fixture in real Chromium; the routes test uses a real `node:http` server and a stub `llm`).
+- Auto mode uses simple text heuristics rather than a model call.
+- The optimizer is one extra model call per click; nothing is sent until you press Send.

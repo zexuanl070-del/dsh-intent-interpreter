@@ -1,10 +1,31 @@
 # dsh-intent-interpreter
 
-Turn plain-language requests into reviewable structured briefs in DeepSeek Harness, preserving the original message.
+A prompt-optimizer and intent-brief plugin for DeepSeek Harness: rewrite your draft into a clearer prompt **before** you send it, and have each plain-language request accompanied by a reviewable structured brief — without ever changing your original message.
 
-## What it is
+## What it does
 
-A DSH plugin that, for each direct human message, optionally asks a model to produce a structured "intent brief" (task kind, intent, explicit vs inferred requirements, unknowns, acceptance criteria, ambiguities) and appends it right after the original message. The original message is never changed.
+### 1. ✨ Optimize — a prompt optimizer in the composer
+
+A compact **✨ Optimize** button sits next to the composer controls. Click it and your draft is rewritten into a clearer prompt, streamed into a panel with the model, elapsed time and token usage. You decide what happens next:
+
+- **Replace draft** — writes the result into the composer (you still press Send yourself; nothing is auto-sent).
+- **Copy** — clipboard only.
+- **Discard** — closes the panel and keeps your draft.
+- **Undo** — appears in the composer dock after a replacement and restores your previous draft.
+
+Five modes: **Auto** (text heuristics), **Concise**, **Structured** (goal / context / constraints / output format / acceptance), **Expand** (adds role, constraints, output format and an "assumptions to confirm" section), **Iterate** (applies your change note to the draft). Output language: follow the draft, Chinese, or English.
+
+Safety rules that matter:
+
+- The draft is sent to the model as **untrusted JSON data**; the system prompt is fixed and the call exposes **no tools**.
+- The result is never written back silently. If you edit the draft while it streams, the plugin shows **Overwrite draft** instead of replacing automatically.
+- Drafts containing `@` references cannot be replaced (that would drop the references) — copy only.
+- A result that loses a `{{variable}}`, a fenced code block, a URL, or is empty/truncated is flagged and **not written back**.
+- Closing the panel, switching session or changing the draft cancels the request. Nothing is stored or logged.
+
+### 2. Intent brief
+
+For each direct human message, optionally asks a model to produce a structured "intent brief" (task kind, intent, explicit vs inferred requirements, unknowns, acceptance criteria, ambiguities) and appends it right after the original message. The original message is never changed. The composer dock shows the latest status and expands into a card with every field.
 
 ## Install
 
@@ -18,22 +39,28 @@ The DSH plugin is not published to npm yet. In DSH, open **Plugins**, enable **C
 https://cdn.jsdelivr.net/gh/zexuanl070-del/dsh-intent-interpreter@main/market/index.json
 ```
 
-GitHub raw also serves the same file (`https://raw.githubusercontent.com/zexuanl070-del/dsh-intent-interpreter/main/market/index.json`) if jsDelivr is not reachable. Install **Intent Interpreter** from the list; the index pins the v0.3.0 git commit. The index file passes the official `@deepseek-ai/dsh-plugin-market-index` format-1 parser and yields the install spec `git+https://github.com/zexuanl070-del/dsh-intent-interpreter.git#93e59af9ec94dadc03b80c504589da97a94c43d0`. This route has not been installed into a live DSH profile by this repository. Details: [`market/README.md`](market/README.md).
+GitHub raw also serves the same file (`https://raw.githubusercontent.com/zexuanl070-del/dsh-intent-interpreter/main/market/index.json`) if jsDelivr is not reachable. Install **Prompt Optimizer / Intent Interpreter** from the list; the index pins the v0.4.0 git commit. The index file passes the official `@deepseek-ai/dsh-plugin-market-index` format-1 parser. This route has not been installed into a live DSH profile by this repository. Details: [`market/README.md`](market/README.md).
 
 ## Configure
 
-In the plugin's settings section, enable interpretation and optionally choose an auxiliary provider/model. Leave both model fields empty to reuse the session's current model.
+Settings → **Intent brief + prompt optimizer**:
+
+- **Interpret plain-language messages** — on/off; provider and model pickers (leave both on "Follow the session model" to reuse the composer's model).
+- **Prompt optimizer in the composer** — on/off; optimizer model picker; default output language.
+- Each interpretation/optimization is one extra model call and consumes tokens.
+
+The optimizer routes are `POST /api/intent-interpreter/optimize` (NDJSON event stream) and `GET /api/intent-interpreter/models`; both are exact `auth: "required"` host routes and are skipped on hosts without a web server.
 
 ## Safety
 
-- Originals, attachments and tools are untouched.
-- The auxiliary call has no tools and receives attachment metadata, never bytes.
-- Invalid or tool-calling model output, timeouts and provider failures fall back without affecting the turn.
-- Every interpretation is an extra model call that consumes additional tokens.
+- Originals, attachments and tools are untouched. The optimizer never sends a message.
+- Auxiliary calls expose no tools and receive only text (plus attachment names/sizes for briefs, never bytes).
+- Invalid output, timeouts, provider failures, cancellation and tool-calling models fall back without affecting your turn; the optimizer reports the failure in its panel.
+- Every interpretation/optimization is an additional model call that consumes tokens.
 
 ## Verification
 
-See `CHANGELOG.md` for the tested scope. Host behavior is verified against the real `@deepseek-ai/dsh-agent-loop` 0.4.0-rc.1 in an isolated in-memory harness with a stub model; the plugin is not installed into a live profile by this repository.
+Tested against the real `@deepseek-ai/dsh-agent-loop` 0.4.0-rc.2 in an isolated in-memory harness with a stub model, and the built browser bundle in real Chromium against an in-memory 0.4.0 contract fixture. 78 Node tests + 48 browser checks pass; the plugin is not installed into a live profile by this repository. See [`CHANGELOG.md`](CHANGELOG.md) for exact scope and known limits.
 
 ## Universal version (any AI CLI)
 
@@ -50,8 +77,6 @@ The universal version is also a self-contained npm package (`intent-interpreter-
 ```bash
 npm install -g https://github.com/zexuanl070-del/dsh-intent-interpreter/releases/download/v0.3.0/intent-interpreter-universal-0.3.0.tgz
 intent-interpreter install --target claude --base https://api.deepseek.com/v1 --model deepseek-chat --key sk-...
-# print a brief without installing a hook:
-intent-interpreter brief "help me organize my desktop by type"
 ```
 
 If fetching from GitHub fails on your network, download `intent-interpreter-universal-0.3.0.tgz` from the [release page](https://github.com/zexuanl070-del/dsh-intent-interpreter/releases/tag/v0.3.0) and install the local file: `npm install -g ./intent-interpreter-universal-0.3.0.tgz`.

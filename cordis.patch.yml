@@ -6,3 +6,7 @@
         enabled: true
         provider: ''
         model: ''
+        optimizeEnabled: true
+        optimizeProvider: ''
+        optimizeModel: ''
+        optimizeLanguage: auto

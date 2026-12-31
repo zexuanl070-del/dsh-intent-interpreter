@@ -1,8 +1,8 @@
 {
   "name": "dsh-intent-interpreter",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Turn plain-language requests into reviewable structured briefs in DeepSeek Harness, preserving the original message.",
+  "description": "Intent briefs plus a composer prompt optimizer for DeepSeek Harness: rewrite a draft into a clearer prompt (five modes, streamed, undoable, never auto-sent) and append a reviewable structured intent brief to each human message — originals are never modified.",
   "license": "MIT",
   "author": "zexuanl070-del",
   "type": "module",
@@ -33,7 +33,11 @@
     "dsh",
     "dsh-plugin",
     "prompt",
-    "intent"
+    "prompt-optimizer",
+    "prompt-engineering",
+    "composer",
+    "intent",
+    "hooks"
   ],
   "repository": {
     "type": "git",

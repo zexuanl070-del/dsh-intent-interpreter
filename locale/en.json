@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Intent interpreter",
-    "description": "Turns plain-language requests into a reviewable structured brief before the main agent answers, preserving the original message. Uses an optional auxiliary model; on any failure the original proceeds unchanged.",
+    "title": "Intent brief + prompt optimizer",
+    "description": "Adds a ✨ Optimize button to the composer that rewrites your draft into a clearer prompt (five modes, streamed, undoable, never auto-sent), and appends a reviewable structured intent brief to each human message without changing the original. Optional auxiliary model; any failure leaves your message untouched.",
     "detail": "docs/DETAIL.md"
   },
   "dock": {
