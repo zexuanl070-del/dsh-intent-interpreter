@@ -2,6 +2,8 @@
 
 A prompt-optimizer and intent-brief plugin for DeepSeek Harness: rewrite your draft into a clearer prompt **before** you send it, and have each plain-language request accompanied by a reviewable structured brief — without ever changing your original message.
 
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
 ## What it does
 
 ### 1. ✨ Optimize — a prompt optimizer in the composer
