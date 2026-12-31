@@ -26,10 +26,10 @@
         "zh": "意图理解单"
       },
       "description": {
-        "en": "Appends a structured, advisory intent brief after each direct human message without rewriting the original; includes a zero-dependency universal UserPromptSubmit hook for Claude Code, Codex, Gemini CLI, Cursor, and OpenCode.",
-        "zh": "在每条人类消息后追加一份结构化「意图理解单」，原话不改；附带零依赖通用 UserPromptSubmit hook，可用于 Claude Code、Codex、Gemini CLI、Cursor、OpenCode。"
+        "en": "Prompt optimizer plus structured intent briefs for DeepSeek Harness: rewrite a draft into a clearer prompt without auto-sending, and append a reviewable advisory brief after each human message without changing the original.",
+        "zh": "为 DeepSeek Harness 提供输入框提示词优化与结构化意图理解单：不会自动发送草稿，也不会改写原始消息。"
       },
-      "icon": "https://cdn.jsdelivr.net/gh/zexuanl070-del/dsh-intent-interpreter@828af2a6d252201a878106fc77e9032a97301b3f/icon.svg",
+      "icon": "https://cdn.jsdelivr.net/gh/zexuanl070-del/dsh-intent-interpreter@1b22947571e0c8a3177014043fa7f638605a6e88/icon.svg",
       "author": "zexuanl070-del",
       "homepage": "https://github.com/zexuanl070-del/dsh-intent-interpreter#readme",
       "repository": {
@@ -39,6 +39,18 @@
         "category": "workflow"
       },
       "versions": [
+        {
+          "version": "0.5.0",
+          "publishTimestamp": 1798694915,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zexuanl070-del/dsh-intent-interpreter",
+            "commit": "1b22947571e0c8a3177014043fa7f638605a6e88"
+          },
+          "engines": {
+            "dsh": "^0.4.0-rc.1"
+          }
+        },
         {
           "version": "0.4.0",
           "publishTimestamp": 1798691123,
