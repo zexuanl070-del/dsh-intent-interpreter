@@ -1,26 +1,46 @@
 /**
- * Isolated harness using REAL DSH 0.4.0-rc.1 runtime modules from the
- * packaged installation. All state is in memory; this module never installs
- * or edits a profile, never accesses credentials and never makes network calls.
+ * Isolated harness using REAL DSH 0.4.0-rc.2 runtime modules. All state is in
+ * memory; this module never installs or edits a profile, never accesses
+ * credentials and never makes network calls.
+ *
+ * Where the modules come from:
+ *  1. `DSH_RUNTIME_DIR` when set (a directory holding node_modules with the
+ *     `@deepseek-ai/dsh-*` packages, e.g. a checkout used by CI).
+ *  2. `.work/dsh-runtime` next to this repo, installed from npm at the exact
+ *     versions pinned by scripts/install-test-runtime.mjs.
+ *  3. The packaged Desktop app (`DSH_INSTALL_DIR`, when it points at a dsh
+ *     directory that is not inside app.asar).
  *
  * The fake adapter is supplied only by tests so no paid/real model is invoked.
  */
 import { createRequire } from 'node:module';
+import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const resolveInstallDir = () => process.env.DSH_INSTALL_DIR ?? path.join(path.dirname(path.dirname(process.execPath)), 'lib', 'node_modules', '@deepseek-ai', 'dsh');
-const installDir = resolveInstallDir();
+const here = path.dirname(fileURLToPath(import.meta.url));
+const localRuntime = path.resolve(here, '..', '.work', 'dsh-runtime');
+const resolveRuntimeDir = () => {
+  if (process.env.DSH_RUNTIME_DIR) return process.env.DSH_RUNTIME_DIR;
+  if (existsSync(path.join(localRuntime, 'node_modules', '@deepseek-ai', 'dsh-agent-loop', 'package.json'))) return localRuntime;
+  if (process.env.DSH_INSTALL_DIR) return process.env.DSH_INSTALL_DIR;
+  throw new Error('No DSH test runtime found. Run: node scripts/install-test-runtime.mjs');
+};
+const runtimeDir = resolveRuntimeDir();
+// `paths` entries for require.resolve are directories to start resolution from.
+const searchPaths = [runtimeDir, path.join(runtimeDir, 'node_modules')];
 
 async function loadPackage(name) {
-  const packageJson = require.resolve(`${name}/package.json`, { paths: [installDir] });
+  const packageJson = require.resolve(`${name}/package.json`, { paths: searchPaths });
   const dir = path.dirname(packageJson);
-  const pkg = JSON.parse(await import('node:fs').then(fs => fs.readFileSync(packageJson, 'utf8')));
+  const pkg = JSON.parse(readFileSync(packageJson, 'utf8'));
   let entry = pkg.exports?.['.'];
   if (entry && typeof entry === 'object') entry = entry.import ?? entry.default;
   return import(pathToFileURL(path.join(dir, entry ?? pkg.main)).href);
 }
+export const DSH_RUNTIME_VERSION = JSON.parse(readFileSync(require.resolve('@deepseek-ai/dsh-agent-loop/package.json', { paths: searchPaths }), 'utf8')).version;
 
 const [cordisPkg, llmPkg, storePkg, dataPkg, sessionPkg, projectionPkg, agentPkg, loopPkg, toolsPkg, promptPkg] = await Promise.all([
   loadPackage('@deepseek-ai/cordis'), loadPackage('@deepseek-ai/dsh-llm'), loadPackage('@deepseek-ai/dsh-session-store'),
@@ -69,10 +89,18 @@ export class StubAdapter extends LlmAdapter {
     }
     if (reply?.error) throw reply.error;
     if (reply?.hang) {
-      await new Promise((resolve, reject) => {
-        if (options.signal?.aborted) return reject(options.signal.reason ?? new Error('aborted'));
-        options.signal?.addEventListener('abort', () => reject(options.signal.reason ?? new Error('aborted')), { once: true });
-      });
+      // Keep the event loop alive like a real network socket would: the plugin's
+      // own timeout timer is unref'd, so without this a pending test would look
+      // drained to the test runner before the timeout can fire.
+      const keepAlive = setInterval(() => {}, 50);
+      try {
+        await new Promise((resolve, reject) => {
+          if (options.signal?.aborted) return reject(options.signal.reason ?? new Error('aborted'));
+          options.signal?.addEventListener('abort', () => reject(options.signal.reason ?? new Error('aborted')), { once: true });
+        });
+      } finally {
+        clearInterval(keepAlive);
+      }
     }
     if (reply?.finish) {
       if (reply.text) {
