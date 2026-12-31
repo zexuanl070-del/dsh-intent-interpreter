@@ -16,10 +16,10 @@
  */
 import * as React from 'react';
 import * as ReactDOM from 'react-dom';
-import { normalizeDockState, normalizeHostState, kindLabel, normalizeModelCatalog } from './core.js';
+import { normalizeDockState, normalizeHostState, kindLabel, normalizeModelCatalog, routePairError } from './core.js';
 import {
   validateOptimizeResult, createNdjsonParser, resolveOptimizeMode,
-  OPTIMIZE_MODES, OPTIMIZE_LANGUAGES, OPTIMIZE_LIMITS,
+  OPTIMIZE_MODES, OPTIMIZE_LANGUAGES, OPTIMIZE_LIMITS, formatElapsedSeconds,
 } from './optimize-core.js';
 
 const NS = 'intent-interpreter';
@@ -62,6 +62,15 @@ const en = {
   'opt.instructionRequired': 'Iterate mode needs a change note.',
   'opt.generate': 'Optimize', 'opt.regenerate': 'Optimize again', 'opt.cancel': 'Cancel', 'opt.running': 'Optimizing…',
   'opt.resultLabel': 'Result', 'opt.placeholder': 'The rewritten prompt will stream here. Nothing is sent automatically.',
+  'opt.editHint': 'You can edit the result before replacing your draft.',
+  'opt.cancelled': 'Stopped. Partial text is kept for copying.',
+  'opt.incomplete': 'The response ended before completion, so it was not written back. Try again.',
+  'opt.protocolError': 'The optimizer returned a response that could not be read.',
+  'opt.replaceFailed': 'The draft could not be replaced safely. Copy the result instead.',
+  'opt.emptyResult': 'The model returned no usable text. Nothing was written back.',
+  'opt.retry': 'Retry',
+  'opt.disabledHint': 'Prompt optimizer is turned off in settings.',
+  'opt.busyHint': 'Wait for the current message to finish sending.',
   'opt.replace': 'Replace draft', 'opt.replaceHint': 'Writes the result into the composer. You still press Send yourself.',
   'opt.overwrite': 'Overwrite draft', 'opt.overwriteHint': 'The draft changed while optimizing. Overwrite it with this result.',
   'opt.copy': 'Copy', 'opt.copied': 'Copied', 'opt.copyFailed': 'Copy failed — select the text manually.',
@@ -75,8 +84,13 @@ const en = {
   'opt.errorNetwork': 'Could not reach the optimizer. Is DSH still running?',
   'opt.error': 'Optimization failed',
   'opt.metaModel': 'Model', 'opt.metaTime': 'Time', 'opt.metaTokens': 'Tokens', 'opt.tokensNA': 'not reported',
+  'opt.cacheRead': 'cache read', 'opt.cacheWrite': 'cache write',
   'opt.truncated': 'Truncated by the output limit', 'opt.stopped': 'Stopped',
   'opt.seconds': '{s}s',
+  'settings.loading': 'Loading settings…',
+  'settings.readOnly': 'Settings are read-only in this window.',
+  'settings.halfRoute': 'Set both provider and model, or leave both empty.',
+  'settings.currentModel': '{provider} / {model} (current)',
 };
 
 const zh = {
@@ -115,6 +129,15 @@ const zh = {
   'opt.instructionRequired': '迭代模式需要先写「修改要求」。',
   'opt.generate': '开始优化', 'opt.regenerate': '重新优化', 'opt.cancel': '取消', 'opt.running': '优化中…',
   'opt.resultLabel': '结果', 'opt.placeholder': '改写后的提示词会流式显示在这里。不会自动发送。',
+  'opt.editHint': '写回前可以直接修改结果。',
+  'opt.cancelled': '已取消，保留已生成的部分文本。',
+  'opt.incomplete': '响应没有正常结束，未写回。请重试。',
+  'opt.protocolError': '优化接口返回了无法识别的响应。',
+  'opt.replaceFailed': '无法安全替换草稿，请复制结果后手动替换。',
+  'opt.emptyResult': '模型没有返回可用内容，未写回。',
+  'opt.retry': '重试',
+  'opt.disabledHint': '提示词优化已在设置里关闭。',
+  'opt.busyHint': '请等待当前消息发送完成。',
   'opt.replace': '替换草稿', 'opt.replaceHint': '把结果写回输入框，你仍然自己按发送。',
   'opt.overwrite': '覆盖草稿', 'opt.overwriteHint': '生成期间草稿被改动过；用这个结果覆盖它。',
   'opt.copy': '复制', 'opt.copied': '已复制', 'opt.copyFailed': '复制失败——请手动选中文本复制。',
@@ -128,8 +151,13 @@ const zh = {
   'opt.errorNetwork': '连不上优化接口。DSH 还在运行吗？',
   'opt.error': '优化失败',
   'opt.metaModel': '模型', 'opt.metaTime': '耗时', 'opt.metaTokens': 'Token', 'opt.tokensNA': '未报告',
+  'opt.cacheRead': '缓存读取', 'opt.cacheWrite': '缓存写入',
   'opt.truncated': '结果被输出上限截断', 'opt.stopped': '已停止',
   'opt.seconds': '{s} 秒',
+  'settings.loading': '正在读取设置…',
+  'settings.readOnly': '当前窗口只能查看设置，无法保存。',
+  'settings.halfRoute': '提供方和模型必须同时设置，或都留空。',
+  'settings.currentModel': '{provider} / {model}（当前）',
 };
 
 export const inject = ['slots', 'locale', 'configForms'];
@@ -169,6 +197,7 @@ const CSS = `
 .dii-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .dii-grid2 select { width: 100%; }
 .dii-result { min-height: 96px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; border-radius: 8px; padding: 8px 10px; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l1); line-height: 1.55; }
+.dii-result-edit { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; color: var(--dsw-alias-label-primary); max-height: 260px; }
 .dii-result-empty { color: var(--dsw-alias-label-tertiary); }
 .dii-meta { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--dsw-alias-label-tertiary); }
 .dii-error { font-size: 12px; color: var(--dsw-alias-state-error-primary); line-height: 1.5; }
@@ -208,6 +237,7 @@ const IDLE = {
   result: '', error: '', warning: '', route: '', resolvedMode: '', usage: null, elapsedMs: null,
   conflict: false, applied: false, refsBlocked: false, fidelityBlocked: false, copyState: '',
   anchor: null, span: null, draftRev: null, disabledByConfig: false, undo: null,
+  sessionId: null, requestDraft: '', completed: false, cancelled: false, editing: false, model: null, startedAt: 0,
 };
 
 function useStore(store) {
@@ -224,14 +254,20 @@ function readPath(obj, path) {
 // Prompt optimizer: button + portalled panel
 // ---------------------------------------------------------------------------
 
-function OptimizerButton({ useInput, inputActions, t, store, sessionId, disabled }) {
+function OptimizerButton({ useInput, inputActions, useProjection, t, store, sessionId, disabled }) {
   const input = useInput(s => s);
+  const modelSelection = typeof useProjection === 'function' ? useProjection('modelSelection') : undefined;
   const draft = input?.draft ?? '';
   const occurrences = input?.occurrences?.length ?? 0;
   const phase = input?.phase ?? 'plain';
   const busy = state => state.open && (state.status === 'preparing' || state.status === 'streaming');
   const state = useStore(store);
   const locked = disabled || state.disabledByConfig || !draft.trim() || phase !== 'plain' || busy(state);
+  const selectedModel = modelSelection?.next ?? modelSelection?.lastUsed;
+  const lockedHint = disabled ? t('opt.busyHint')
+    : state.disabledByConfig ? t('opt.disabledHint')
+      : !draft.trim() ? t('opt.empty')
+        : phase !== 'plain' ? t('opt.busyHint') : t('opt.buttonTitle');
   const buttonRef = React.useRef(null);
   const openPanel = () => {
     if (locked) return;
@@ -239,17 +275,28 @@ function OptimizerButton({ useInput, inputActions, t, store, sessionId, disabled
     const anchor = rect ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, vw: window.innerWidth, vh: window.innerHeight } : null;
     let span = null;
     try { span = inputActions.captureInsertion(); } catch { span = null; }
+    // captureInsertion() returns the live caret/selection in detect
+    // coordinates, not the whole draft. Build a whole-draft span with the same
+    // revision so insertText() replaces the complete prompt, and only when the
+    // selection/occurrence set is plain text with no chips.
+    const draftRev = input?.draftRev ?? span?.draftRev ?? null;
+    const hasAtomicNodes = (input?.occurrences?.length ?? 0) > 0 || (input?.quotes?.length ?? 0) > 0 || Boolean(input?.claim);
+    const wholeDraftSpan = draftRev !== null && !hasAtomicNodes
+      ? { start: 0, end: draft.length, draftRev }
+      : null;
     const defaultMode = state.mode || 'auto';
     store.set({
       ...IDLE, open: true, draft, mode: defaultMode, language: state.language || 'auto',
-      instruction: state.instruction || '', anchor, span, draftRev: input?.draftRev ?? null, refsBlocked: occurrences > 0,
-      sessionId,
+      instruction: state.instruction || '', anchor, span: wholeDraftSpan, draftRev: input?.draftRev ?? null,
+      refsBlocked: occurrences > 0 || (input?.quotes?.length ?? 0) > 0 || Boolean(input?.claim), sessionId, requestDraft: draft,
+      model: selectedModel && typeof selectedModel.provider === 'string' && typeof selectedModel.model === 'string'
+        ? { provider: selectedModel.provider, model: selectedModel.model } : null,
     });
   };
   return React.createElement('span', { className: 'dii-opt-wrap' },
     React.createElement('button', {
       type: 'button', ref: buttonRef, className: 'dii-opt-btn', disabled: locked,
-      title: locked && !draft.trim() ? t('opt.empty') : t('opt.buttonTitle'), 'aria-label': t('opt.button'), 'data-dii-optimize': 'true',
+      title: lockedHint, 'aria-label': t('opt.button'), 'data-dii-optimize': 'true',
       onMouseDown: event => event.preventDefault(),
       onClick: openPanel,
     }, `✨ ${t('opt.button')}`),
@@ -258,8 +305,14 @@ function OptimizerButton({ useInput, inputActions, t, store, sessionId, disabled
 
 function copyText(text) {
   try {
-    if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).then(() => true, () => false);
+    if (navigator.clipboard?.writeText) {
+      return navigator.clipboard.writeText(text).then(() => true, () => fallbackCopy(text));
+    }
   } catch { /* fall through */ }
+  return fallbackCopy(text);
+}
+
+function fallbackCopy(text) {
   try {
     const area = document.createElement('textarea');
     area.value = text; area.setAttribute('readonly', ''); area.style.position = 'fixed'; area.style.opacity = '0';
@@ -270,14 +323,28 @@ function copyText(text) {
   } catch { return Promise.resolve(false); }
 }
 
-function OptimizerPanel({ t, store, useInput, inputActions }) {
+function OptimizerPanel({ t, store, useInput, inputActions, sessionId }) {
   const state = useStore(store);
   const input = useInput(s => s);
   const controllerRef = React.useRef(null);
+  const requestSeq = React.useRef(0);
   const [copied, setCopied] = React.useState(false);
+  const [copyFailed, setCopyFailed] = React.useState(false);
 
   // Auto-cancel when the panel closes or the component unmounts.
-  React.useEffect(() => () => { controllerRef.current?.abort?.(); }, []);
+  React.useEffect(() => () => { requestSeq.current += 1; controllerRef.current?.abort?.(); }, []);
+
+  // A different session owns a different draft. Cancel any in-flight request
+  // and close the panel instead of showing or writing back another session's
+  // result into this composer.
+  React.useEffect(() => {
+    if (state.open && state.sessionId !== null && sessionId !== state.sessionId) {
+      requestSeq.current += 1;
+      controllerRef.current?.abort?.();
+      controllerRef.current = null;
+      store.set(s => ({ ...IDLE, mode: s.mode, language: s.language, undo: s.undo, applied: s.applied }));
+    }
+  }, [sessionId, state.open, state.sessionId, store]);
 
   if (!state.open) return null;
   const running = state.status === 'preparing' || state.status === 'streaming';
@@ -285,12 +352,20 @@ function OptimizerPanel({ t, store, useInput, inputActions }) {
   const errored = state.status === 'error';
   const resultValid = done && !state.fidelityBlocked && state.result.trim().length > 0;
   const hasRefs = (input?.occurrences?.length ?? 0) > 0;
+  // Quotes and a leading command chip also live as atomic nodes in the editor:
+  // detect-coordinate spans do not match clipboard draft offsets for them, so
+  // a whole-draft insertText replacement would corrupt the draft. Treat them
+  // like references (copy only).
+  const hasAtomicDraftNodes = (input?.quotes?.length ?? 0) > 0 || Boolean(input?.claim);
+  const refsBlocked = hasRefs || state.refsBlocked || hasAtomicDraftNodes;
   const currentDraft = input?.draft ?? '';
-  const draftChanged = state.draftRev !== null && input?.draftRev !== null && input?.draftRev !== state.draftRev && currentDraft !== state.draft;
-  const canReplace = resultValid && !hasRefs && !draftChanged && input?.phase === 'plain';
-  const canOverwrite = resultValid && !hasRefs && (draftChanged || state.conflict) && input?.phase === 'plain';
+  const draftChanged = state.draftRev !== null && (input?.draftRev !== state.draftRev || currentDraft !== state.draft);
+  const sameSession = state.sessionId === null || sessionId === state.sessionId;
+  const canReplace = resultValid && !refsBlocked && !draftChanged && input?.phase === 'plain' && sameSession && state.span !== null;
+  const canOverwrite = resultValid && !refsBlocked && (draftChanged || state.conflict) && input?.phase === 'plain' && sameSession;
 
   const close = (keepMode = true, keepUndo = false) => {
+    requestSeq.current += 1;
     controllerRef.current?.abort?.();
     controllerRef.current = null;
     store.set(s => ({ ...IDLE, mode: s.mode, language: s.language, instruction: keepMode ? s.instruction : '',
@@ -303,6 +378,17 @@ function OptimizerPanel({ t, store, useInput, inputActions }) {
     return t('opt.error');
   };
 
+  const stopRun = () => {
+    if (!(state.status === 'preparing' || state.status === 'streaming')) return;
+    // Invalidate any in-flight reader before aborting so late deltas cannot
+    // overwrite the stopped state, then show the stopped state immediately
+    // instead of waiting for the transport to settle.
+    requestSeq.current += 1;
+    controllerRef.current?.abort?.();
+    controllerRef.current = null;
+    store.set({ status: 'error', error: t('opt.cancelled'), cancelled: true, completed: false, elapsedMs: Math.round(performance.now() - (state.startedAt ?? performance.now())) });
+  };
+
   const run = async () => {
     if (!state.draft.trim() || running) return;
     if (state.mode === 'iterate' && !state.instruction.trim()) {
@@ -310,9 +396,11 @@ function OptimizerPanel({ t, store, useInput, inputActions }) {
       return;
     }
     const controller = new AbortController();
+    const seq = ++requestSeq.current;
     controllerRef.current?.abort?.();
     controllerRef.current = controller;
-    store.set({ undo: null, status: 'preparing', result: '', error: '', warning: '', route: '', resolvedMode: '', usage: null, elapsedMs: null, conflict: false, applied: false, fidelityBlocked: false, copyState: '' });
+    const startedAt = performance.now();
+    store.set({ undo: null, status: 'preparing', result: '', error: '', warning: '', route: '', resolvedMode: '', usage: null, elapsedMs: null, conflict: false, applied: false, fidelityBlocked: false, copyState: '', completed: false, cancelled: false, editing: false, startedAt });
     const started = performance.now();
     try {
       const response = await fetch(OPTIMIZE_ROUTE, {
@@ -320,10 +408,11 @@ function OptimizerPanel({ t, store, useInput, inputActions }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           draft: state.draft, mode: state.mode, language: state.language, instruction: state.instruction,
-          ...(input?.model ? { provider: input.model.provider, model: input.model.model } : {}),
+          ...(state.model ? { provider: state.model.provider, model: state.model.model } : {}),
         }),
         signal: controller.signal,
       });
+      if (seq !== requestSeq.current) return;
       if (!response.ok) {
         let message = t('opt.error');
         try { const body = await response.json(); message = parseError(body); } catch { /* not JSON */ }
@@ -347,38 +436,60 @@ function OptimizerPanel({ t, store, useInput, inputActions }) {
       let failure = '';
       let doneEvent = null;
       let usage = null;
+      let protocolError = false;
       const parser = createNdjsonParser(event => {
         if (event.type === 'meta') store.set({ route: event.route ?? '', resolvedMode: event.mode ?? '' });
-        else if (event.type === 'delta' && typeof event.text === 'string') { text += event.text; store.set({ result: text }); }
+        else if (event.type === 'delta' && typeof event.text === 'string' && doneEvent === null && !failure) {
+          text += event.text;
+          store.set({ result: text });
+        }
         else if (event.type === 'usage') { usage = event.usage ?? null; store.set({ usage }); }
-        else if (event.type === 'done') doneEvent = event;
+        else if (event.type === 'done') { if (!failure) doneEvent = event; }
         else if (event.type === 'error') {
           if (event.code === 'NO_MODEL') failure = t('opt.errorNoModel');
           else if (event.code === 'ABORTED') failure = t('opt.stopped');
           else if (event.code === 'TIMEOUT') failure = event.message || t('opt.truncated');
           else failure = event.message ? `${t('opt.error')}: ${event.message}` : t('opt.error');
         }
+        else if (event.type === 'protocol-error') protocolError = true;
       });
       for (;;) {
         const { value, done: finished } = await reader.read();
         if (finished) break;
+        if (seq !== requestSeq.current) return;
         parser.push(decoder.decode(value, { stream: true }));
       }
       parser.push(decoder.decode());
       parser.end();
-      if (failure) { store.set({ status: 'error', error: failure, elapsedMs: Math.round(performance.now() - started) }); return; }
+      if (seq !== requestSeq.current) return;
+      const elapsedMs = doneEvent?.elapsedMs ?? Math.round(performance.now() - started);
+      if (failure) { store.set({ status: 'error', error: failure, elapsedMs }); return; }
+      if (protocolError) { store.set({ status: 'error', error: t('opt.protocolError'), result: text, elapsedMs }); return; }
+      if (doneEvent === null) {
+        // The response ended without a done event: keep any partial text for
+        // copying, but never mark it complete or allow it to be written back.
+        store.set({ status: 'error', error: t('opt.incomplete'), result: text, elapsedMs, completed: false });
+        return;
+      }
       // Validate fidelity against the draft that was actually optimized.
       const verdict = validateOptimizeResult(text, state.draft);
+      if (verdict.code === 'EMPTY_RESULT' || verdict.code === 'RESULT_TOO_LONG') {
+        store.set({ status: 'error', error: verdict.message === '模型没有返回内容。' ? t('opt.emptyResult') : verdict.message, result: '', elapsedMs, completed: false });
+        return;
+      }
       store.set({
-        status: 'done', result: verdict.text || text, elapsedMs: doneEvent?.elapsedMs ?? Math.round(performance.now() - started),
-        usage,
+        status: 'done', result: verdict.text || text, elapsedMs,
+        usage, completed: true,
         ...(verdict.ok ? {} : { fidelityBlocked: true, warning: verdict.message || t('opt.fidelityBlocked') }),
       });
     } catch (error) {
+      if (seq !== requestSeq.current) return;
       if (error?.name === 'AbortError') {
-        store.set({ status: state.status === 'preparing' || state.status === 'streaming' ? 'idle' : state.status, result: '', error: '' });
+        // Cancellation by the user is an explicit stopped state, not an idle
+        // panel. Partial output remains copyable and cannot be written back.
+        store.set({ status: 'error', error: t('opt.cancelled'), cancelled: true, completed: false, elapsedMs: Math.round(performance.now() - started) });
       } else {
-        store.set({ status: 'error', error: error?.message ? `${t('opt.errorNetwork')}` : t('opt.error') });
+        store.set({ status: 'error', error: t('opt.errorNetwork'), completed: false, elapsedMs: Math.round(performance.now() - started) });
       }
     } finally {
       if (controllerRef.current === controller) controllerRef.current = null;
@@ -387,28 +498,42 @@ function OptimizerPanel({ t, store, useInput, inputActions }) {
 
   const replaceDraft = () => {
     if (!canReplace) return;
+    const verdict = validateOptimizeResult(state.result, currentDraft);
+    if (!verdict.ok) {
+      store.set({ fidelityBlocked: true, warning: verdict.message || t('opt.fidelityBlocked') });
+      return;
+    }
     try {
-      const ok = inputActions.insertText(state.result, state.span);
-      if (!ok) { store.set({ conflict: true }); return; }
-      store.set({ undo: { after: state.result, before: state.draft, at: Date.now() }, applied: true, conflict: false });
+      const ok = inputActions.insertText(verdict.text, state.span);
+      if (!ok) { store.set({ error: t('opt.replaceFailed'), conflict: true }); return; }
+      store.set({ undo: { after: verdict.text, before: state.draft, at: Date.now(), sessionId: state.sessionId }, applied: true, conflict: false });
       close(false, true);
     } catch {
-      store.set({ conflict: true });
+      store.set({ error: t('opt.replaceFailed'), conflict: true });
     }
   };
 
   const overwriteDraft = () => {
     if (!canOverwrite) return;
+    // Overwrite would discard the *current* draft, so fidelity is judged
+    // against that draft, not the older draft the request started from.
+    const verdict = validateOptimizeResult(state.result, currentDraft);
+    if (!verdict.ok) {
+      store.set({ fidelityBlocked: true, warning: verdict.message || t('opt.fidelityBlocked') });
+      return;
+    }
     const before = currentDraft;
-    try { inputActions.setDraft(state.result); } catch { store.set({ error: t('opt.error') }); return; }
-    store.set({ undo: { after: state.result, before, at: Date.now() }, applied: true, conflict: false });
+    try { inputActions.setDraft(verdict.text); } catch { store.set({ error: t('opt.replaceFailed') }); return; }
+    store.set({ undo: { after: verdict.text, before, at: Date.now(), sessionId: state.sessionId }, applied: true, conflict: false });
     close(false, true);
   };
 
   const doCopy = async () => {
-    const ok = await copyText(state.result);
+    const text = state.editing ? state.result : (state.result ?? '');
+    const ok = await copyText(text);
     setCopied(ok);
-    setTimeout(() => setCopied(false), 1600);
+    setCopyFailed(!ok);
+    setTimeout(() => { setCopied(false); setCopyFailed(false); }, 1600);
   };
 
   const anchorStyle = (() => {
@@ -448,28 +573,40 @@ function OptimizerPanel({ t, store, useInput, inputActions }) {
             React.createElement('span', null, t('opt.instructionLabel')),
             React.createElement('textarea', { rows: 2, value: state.instruction, disabled: running, placeholder: t('opt.instructionPlaceholder'), maxLength: OPTIMIZE_LIMITS.maxInstructionChars, onChange: e => store.set({ instruction: e.target.value, error: '' }) }),
           ),
-          React.createElement('div', { className: 'dii-result', 'aria-live': 'polite', 'data-dii-result': 'true' },
-            state.result
-              ? state.result
-              : React.createElement('span', { className: 'dii-result-empty' }, running ? `${t('opt.running')}…` : t('opt.placeholder')),
-          ),
+          done
+            ? React.createElement('label', { className: 'dii-field' },
+              React.createElement('span', { className: 'dii-hint' }, t('opt.editHint')),
+              React.createElement('textarea', {
+                className: 'dii-result dii-result-edit', value: state.result, rows: 8, spellCheck: false,
+                'aria-label': t('opt.resultLabel'), 'data-dii-result': 'true',
+                onChange: e => store.set({ result: e.target.value, fidelityBlocked: false, warning: '' }),
+              }),
+            )
+            : React.createElement('div', { className: 'dii-result', 'aria-live': 'polite', 'data-dii-result': 'true' },
+              state.result
+                ? state.result
+                : React.createElement('span', { className: 'dii-result-empty' }, running ? `${t('opt.running')}…` : t('opt.placeholder')),
+            ),
           (state.route || state.elapsedMs !== null) && React.createElement('div', { className: 'dii-meta' },
             state.route && React.createElement('span', null, `${t('opt.metaModel')}: ${state.route}`),
-            state.elapsedMs !== null && React.createElement('span', null, `${t('opt.metaTime')}: ${t('opt.seconds').replace('{s}', String(Math.max(0, Math.round(state.elapsedMs / 1000))))}`),
+            state.elapsedMs !== null && React.createElement('span', null, `${t('opt.metaTime')}: ${t('opt.seconds').replace('{s}', formatElapsedSeconds(state.elapsedMs))}`),
             state.usage && React.createElement('span', null, `${t('opt.metaTokens')}: ${state.usage.inputTokens ?? '?'} + ${state.usage.outputTokens ?? '?'} = ${state.usage.totalTokens ?? '?'}`),
+            state.usage && state.usage.cacheReadTokens !== undefined && React.createElement('span', null, `${t('opt.cacheRead')}: ${state.usage.cacheReadTokens}`),
+            state.usage && state.usage.cacheWriteTokens !== undefined && React.createElement('span', null, `${t('opt.cacheWrite')}: ${state.usage.cacheWriteTokens}`),
             !state.usage && done && React.createElement('span', null, `${t('opt.metaTokens')}: ${t('opt.tokensNA')}`),
           ),
           state.warning && React.createElement('div', { className: 'dii-warn' }, state.warning),
           state.error && React.createElement('div', { className: 'dii-error', role: 'alert' }, state.error),
+          copyFailed && React.createElement('div', { className: 'dii-error', role: 'alert' }, t('opt.copyFailed')),
           draftChanged && done && !state.fidelityBlocked && React.createElement('div', { className: 'dii-warn' }, t('opt.conflict')),
-          hasRefs && React.createElement('div', { className: 'dii-warn' }, t('opt.refsBlocked')),
+          refsBlocked && React.createElement('div', { className: 'dii-warn' }, t('opt.refsBlocked')),
           React.createElement('div', { className: 'dii-actions' },
             running
-              ? React.createElement('button', { type: 'button', className: 'dii-btn', onClick: () => controllerRef.current?.abort() }, t('opt.cancel'))
+              ? React.createElement('button', { type: 'button', className: 'dii-btn', onClick: stopRun }, t('opt.cancel'))
               : React.createElement('button', { type: 'button', className: 'dii-btn dii-btn-primary', disabled: !state.draft.trim(), onClick: run }, state.result ? t('opt.regenerate') : t('opt.generate')),
-            resultValid && !hasRefs && !draftChanged && React.createElement('button', { type: 'button', className: 'dii-btn dii-btn-primary', disabled: !canReplace, title: t('opt.replaceHint'), onClick: replaceDraft }, t('opt.replace')),
-            resultValid && !hasRefs && draftChanged && React.createElement('button', { type: 'button', className: 'dii-btn dii-btn-primary', disabled: !canOverwrite, title: t('opt.overwriteHint'), onClick: overwriteDraft }, t('opt.overwrite')),
-            (done && state.result) && React.createElement('button', { type: 'button', className: 'dii-btn', onClick: doCopy }, copied ? t('opt.copied') : t('opt.copy')),
+            resultValid && !refsBlocked && !draftChanged && React.createElement('button', { type: 'button', className: 'dii-btn dii-btn-primary', disabled: !canReplace, title: !sameSession ? t('opt.replaceFailed') : state.span === null ? t('opt.replaceFailed') : t('opt.replaceHint'), onClick: replaceDraft }, t('opt.replace')),
+            resultValid && !refsBlocked && draftChanged && React.createElement('button', { type: 'button', className: 'dii-btn dii-btn-primary', disabled: !canOverwrite, title: t('opt.overwriteHint'), onClick: overwriteDraft }, t('opt.overwrite')),
+            state.result && !running && React.createElement('button', { type: 'button', className: 'dii-btn', onClick: doCopy }, copied ? t('opt.copied') : t('opt.copy')),
             React.createElement('button', { type: 'button', className: 'dii-btn', disabled: running, onClick: () => close() }, t('opt.discard')),
           ),
         ),
@@ -481,7 +618,7 @@ function OptimizerPanel({ t, store, useInput, inputActions }) {
 
 // Persistent undo affordance after a replacement: lives in the composer dock so
 // it survives the panel closing, and disappears once the draft moves on.
-function OptimizerDock({ t, store, useInput, inputActions }) {
+function OptimizerDock({ t, store, useInput, inputActions, sessionId }) {
   const state = useStore(store);
   const input = useInput(s => s);
   const undo = state.undo;
@@ -493,6 +630,9 @@ function OptimizerDock({ t, store, useInput, inputActions }) {
   }, [undo, store]);
   if (!undo) return null;
   if (Date.now() - undo.at > OPTIMIZE_LIMITS.undoWindowMs) return null;
+  // An undo entry belongs to the session whose draft was replaced. Never offer
+  // it in another session even when both drafts happen to contain the same text.
+  if (undo.sessionId !== undefined && sessionId !== undefined && undo.sessionId !== sessionId) return null;
   if (input?.draft !== undo.after) return null;
   const restore = () => {
     try { if (input?.phase === 'plain') inputActions.setDraft(undo.before); } catch { /* ignore */ }
@@ -512,10 +652,15 @@ function SettingsSection({ hooks, t, saveSettings: saveSettingsProp }) {
   const [saved, setSaved] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
   const [state, setState] = React.useState(null);
+  const [formMeta, setFormMeta] = React.useState({ status: 'loading', writable: false, revision: null });
   const [models, setModels] = React.useState({ loading: true, groups: [], failed: false });
   React.useEffect(() => {
     if (!hooks?.hostState) return;
-    const read = () => setState(hooks.hostState.getSnapshot());
+    const read = () => {
+      const snapshot = hooks.hostState.getSnapshot();
+      setState(snapshot?.value ?? null);
+      setFormMeta({ status: snapshot?.status ?? 'loading', writable: snapshot?.writable === true, revision: snapshot?.revision ?? null });
+    };
     const dispose = hooks.hostState.subscribe(read);
     read();
     return dispose;
@@ -536,16 +681,24 @@ function SettingsSection({ hooks, t, saveSettings: saveSettingsProp }) {
   const [optimizeProvider, setOptimizeProvider] = React.useState(initial.optimizeProvider || '');
   const [optimizeModel, setOptimizeModel] = React.useState(initial.optimizeModel || '');
   const [optimizeLanguage, setOptimizeLanguage] = React.useState(initial.optimizeLanguage || 'auto');
+  const [dirty, setDirty] = React.useState(false);
+  const [fieldError, setFieldError] = React.useState('');
   React.useEffect(() => {
     const n = normalizeHostState(state);
-    if (n) {
+    if (n && !dirty) {
       setEnabled(n.enabled); setProvider(n.provider); setModel(n.model);
       setOptimizeEnabled(n.optimizeEnabled !== false);
       setOptimizeProvider(n.optimizeProvider || ''); setOptimizeModel(n.optimizeModel || '');
       setOptimizeLanguage(n.optimizeLanguage || 'auto');
     }
-  }, [state]);
+  }, [state, dirty]);
   const save = async () => {
+    if (routePairError(provider, model) || routePairError(optimizeProvider, optimizeModel)) {
+      setSaved(null);
+      setFieldError(t('settings.halfRoute'));
+      return;
+    }
+    setFieldError('');
     setBusy(true);
     setSaved(null);
     try {
@@ -554,8 +707,8 @@ function SettingsSection({ hooks, t, saveSettings: saveSettingsProp }) {
         { op: 'set', path: ['provider'], value: provider.trim() },
         { op: 'set', path: ['model'], value: model.trim() },
         { op: 'set', path: ['optimizeEnabled'], value: optimizeEnabled },
-        { op: 'set', path: ['optimizeProvider'], value: optimizeProvider },
-        { op: 'set', path: ['optimizeModel'], value: optimizeModel },
+        { op: 'set', path: ['optimizeProvider'], value: optimizeProvider.trim() },
+        { op: 'set', path: ['optimizeModel'], value: optimizeModel.trim() },
         { op: 'set', path: ['optimizeLanguage'], value: optimizeLanguage },
       ];
       // DSH merges a slot's inject() result into the component props, so the
@@ -563,14 +716,16 @@ function SettingsSection({ hooks, t, saveSettings: saveSettingsProp }) {
       // `hooks`. Accept both so one real loader shape never breaks saving.
       const saveSettings = saveSettingsProp ?? hooks.saveSettings;
       if (typeof saveSettings !== 'function') throw new Error('saveSettings unavailable');
-      const ok = await saveSettings(ops, initial.revision);
+      const ok = await saveSettings(ops, formMeta.revision ?? initial.revision ?? undefined);
       setSaved(ok ? 'saved' : 'saveFailed');
+      if (ok) setDirty(false);
     } catch {
       setSaved('saveFailed');
     } finally {
       setBusy(false);
     }
   };
+  const markDirty = () => { setDirty(true); setSaved(null); setFieldError(''); };
 
   // A model picker: "follow" (both empty) + every provider/model group. When the
   // catalog is unavailable, fall back to two free-text inputs so the section
@@ -583,24 +738,27 @@ function SettingsSection({ hooks, t, saveSettings: saveSettingsProp }) {
         React.createElement('span', { className: 'dii-hint' }, t('settings.modelsUnavailable')),
         React.createElement('div', { className: 'dii-grid2' },
           React.createElement('label', { className: 'dii-field' }, React.createElement('span', null, t('settings.manualProvider')),
-            React.createElement('input', { type: 'text', value: p, onChange: e => setP(e.target.value.trim()) })),
+            React.createElement('input', { type: 'text', value: p, disabled: formMeta.status === 'loading' || (formMeta.status === 'ready' && !formMeta.writable), onChange: e => { setP(e.target.value); markDirty(); } })),
           React.createElement('label', { className: 'dii-field' }, React.createElement('span', null, t('settings.manualModel')),
-            React.createElement('input', { type: 'text', value: m, onChange: e => setM(e.target.value.trim()) })),
+            React.createElement('input', { type: 'text', value: m, disabled: formMeta.status === 'loading' || (formMeta.status === 'ready' && !formMeta.writable), onChange: e => { setM(e.target.value); markDirty(); } })),
         ),
       );
     }
     const current = p && m ? pickerValue(p, m) : '';
+    const known = models.groups.some(group => group.id === p && (group.models ?? []).some(entry => entry.id === m));
+    const stale = p && m && !known;
     return React.createElement('label', { className: 'dii-field' }, React.createElement('span', null, label),
       React.createElement('select', {
         value: current, 'aria-label': label,
         onChange: e => {
           const value = e.target.value;
-          if (!value) { setP(''); setM(''); return; }
+          if (!value) { setP(''); setM(''); markDirty(); return; }
           const [np, nm] = value.split('\u0000');
-          setP(np); setM(nm);
+          setP(np); setM(nm); markDirty();
         },
       },
         React.createElement('option', { value: '' }, t('settings.followSession')),
+        stale && React.createElement('option', { value: current }, t('settings.currentModel', { provider: p, model: m })),
         ...models.groups.flatMap(group => (group.models ?? []).map(entry =>
           React.createElement('option', { key: `${group.id}\u0000${entry.id}`, value: pickerValue(group.id, entry.id) }, `${group.name || group.id} / ${entry.name || entry.id}`))),
       ),
@@ -610,9 +768,11 @@ function SettingsSection({ hooks, t, saveSettings: saveSettingsProp }) {
 
   return React.createElement('div', { className: 'dii-root' },
     React.createElement('h3', { style: { margin: 0 } }, t('settings.title')),
+    formMeta.status === 'loading' && React.createElement('span', { className: 'dii-hint' }, t('settings.loading')),
+    formMeta.status === 'ready' && !formMeta.writable && React.createElement('span', { className: 'dii-hint' }, t('settings.readOnly')),
     React.createElement('div', { className: 'dii-section' },
       React.createElement('label', { className: 'dii-row' },
-        React.createElement('input', { type: 'checkbox', checked: enabled, onChange: e => setEnabled(e.target.checked) }),
+        React.createElement('input', { type: 'checkbox', checked: enabled, disabled: formMeta.status === 'loading' || (formMeta.status === 'ready' && !formMeta.writable), onChange: e => { setEnabled(e.target.checked); markDirty(); } }),
         React.createElement('span', null, t('settings.enabled')),
       ),
       React.createElement('span', { className: 'dii-hint' }, t('settings.enabledHint')),
@@ -622,13 +782,13 @@ function SettingsSection({ hooks, t, saveSettings: saveSettingsProp }) {
     React.createElement('div', { className: 'dii-section' },
       React.createElement('h4', { style: { margin: 0, fontSize: 13 } }, t('settings.optimizeTitle')),
       React.createElement('label', { className: 'dii-row' },
-        React.createElement('input', { type: 'checkbox', checked: optimizeEnabled, onChange: e => setOptimizeEnabled(e.target.checked) }),
+        React.createElement('input', { type: 'checkbox', checked: optimizeEnabled, disabled: formMeta.status === 'loading' || (formMeta.status === 'ready' && !formMeta.writable), onChange: e => { setOptimizeEnabled(e.target.checked); markDirty(); } }),
         React.createElement('span', null, t('settings.optimizeEnabled')),
       ),
       React.createElement('span', { className: 'dii-hint' }, t('settings.optimizeEnabledHint')),
       renderPicker(t('settings.optimizeModel'), t('settings.optimizeModelHint'), optimizeProvider, optimizeModel, setOptimizeProvider, setOptimizeModel),
       React.createElement('label', { className: 'dii-field' }, React.createElement('span', null, t('settings.optimizeLanguage')),
-        React.createElement('select', { value: optimizeLanguage, 'aria-label': t('settings.optimizeLanguage'), onChange: e => setOptimizeLanguage(e.target.value) },
+        React.createElement('select', { value: optimizeLanguage, disabled: formMeta.status === 'loading' || (formMeta.status === 'ready' && !formMeta.writable), 'aria-label': t('settings.optimizeLanguage'), onChange: e => { setOptimizeLanguage(e.target.value); markDirty(); } },
           React.createElement('option', { value: 'auto' }, t('settings.langAuto')),
           React.createElement('option', { value: 'zh' }, t('settings.langZh')),
           React.createElement('option', { value: 'en' }, t('settings.langEn')),
@@ -637,8 +797,9 @@ function SettingsSection({ hooks, t, saveSettings: saveSettingsProp }) {
       React.createElement('span', { className: 'dii-hint' }, t('settings.optimizeCost')),
     ),
     React.createElement('div', { className: 'dii-actions' },
-      React.createElement('button', { type: 'button', className: 'dii-btn dii-btn-primary', disabled: busy, onClick: save }, t('settings.save')),
+      React.createElement('button', { type: 'button', className: 'dii-btn dii-btn-primary', disabled: busy || formMeta.status === 'loading' || (formMeta.status === 'ready' && !formMeta.writable), onClick: save }, t('settings.save')),
       saved && React.createElement('span', { className: saved === 'saved' ? 'dii-saved' : 'dii-failed' }, t(saved === 'saved' ? 'settings.saved' : 'settings.saveFailed')),
+      fieldError && React.createElement('span', { className: 'dii-failed', role: 'alert' }, fieldError),
     ),
   );
 }
@@ -737,7 +898,7 @@ export function apply(ctx) {
         t,
         hooks: {
           hostState: {
-            getSnapshot: () => form.getSnapshot().value ?? null,
+            getSnapshot: () => form.getSnapshot() ?? null,
             subscribe: listener => form.subscribe(listener),
           },
         },

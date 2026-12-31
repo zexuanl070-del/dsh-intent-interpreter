@@ -128,6 +128,26 @@ test('normalizeUsage never invents zeros', () => {
   assert.equal(core.normalizeUsage(undefined), null);
 });
 
+test('normalizeUsage keeps real DSH cache/reasoning fields and derives total from disjoint parts', () => {
+  assert.deepEqual(
+    core.normalizeUsage({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 20, reasoningTokens: 3 }),
+    { inputTokens: 10, outputTokens: 5, totalTokens: 135, cacheReadTokens: 100, cacheWriteTokens: 20, reasoningTokens: 3 },
+  );
+  // A provider total, when reported, is preserved exactly.
+  assert.equal(core.normalizeUsage({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 100, totalTokens: 999 }).totalTokens, 999);
+  // Only cache fields reported still yields a usable usage object.
+  assert.deepEqual(core.normalizeUsage({ cacheReadTokens: 4 }), { inputTokens: null, outputTokens: null, totalTokens: 4, cacheReadTokens: 4 });
+});
+
+test('formatElapsedSeconds shows sub-second precision below 10s and whole seconds above', () => {
+  assert.equal(core.formatElapsedSeconds(0), '0');
+  assert.equal(core.formatElapsedSeconds(1234), '1.2');
+  assert.equal(core.formatElapsedSeconds(9940), '9.9');
+  assert.equal(core.formatElapsedSeconds(10_000), '10');
+  assert.equal(core.formatElapsedSeconds(12_600), '13');
+  assert.equal(core.formatElapsedSeconds(-5), '0');
+});
+
 test('createNdjsonParser handles split chunks, trailing lines and bad lines', () => {
   const events = [];
   const parser = core.createNdjsonParser(event => events.push(event));

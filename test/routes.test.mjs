@@ -105,13 +105,13 @@ test('optimize handler validates method, content type, JSON and request shape', 
   } finally { await close(); }
 });
 
-test('optimize handler answers NO_MODEL as a JSON 200 error without streaming', async () => {
+test('optimize handler answers NO_MODEL as a JSON 409 error without streaming', async () => {
   const llm = fakeLlm({ providers: [] });
   const handler = plugin.createOptimizeHandler({ llm, getConfig: () => ({ optimizeEnabled: true }) });
   const { base, close } = await serve(handler);
   try {
     const r = await fetch(`${base}/optimize`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ draft: DRAFT, mode: 'concise' }) });
-    assert.equal(r.status, 200);
+    assert.equal(r.status, 409);
     assert.match(r.headers.get('content-type'), /application\/json/);
     const body = await r.json();
     assert.equal(body.ok, false);
@@ -284,6 +284,63 @@ test('registered handlers apply connection.requestRejection when present', async
   try {
     const r = await fetch(`${base}/api/intent-interpreter/models`);
     assert.equal(r.status, 401);
+  } finally { await close(); }
+});
+
+test('registered handlers apply connection.admit rejection and accept an already-admitted peer', async () => {
+  const registered = [];
+  const ctx = {
+    llm: fakeLlm(),
+    get: name => {
+      if (name === 'webServer') return { register: route => { registered.push(route); return () => {}; } };
+      if (name === 'connection') return { admit: () => ({ rejection: 403 }) };
+      return undefined;
+    },
+    effect: fn => fn(), logger: { warn() {} },
+  };
+  plugin.registerOptimizeRoutes(ctx, {});
+  const modelsRoute = registered.find(r => r.path === plugin.ROUTES.models);
+  const { base, close } = await serve(modelsRoute.handler);
+  try {
+    const r = await fetch(`${base}/api/intent-interpreter/models`);
+    assert.equal(r.status, 403);
+    // The real WebServer calls the handler with an admitted peer; no second check is needed.
+    const server = createServer((req, res) => {
+      modelsRoute.handler(req, res, { principal: { kind: 'owner' } }).catch(error => { res.statusCode = 500; res.end(String(error)); });
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const admitted = await fetch(`http://127.0.0.1:${server.address().port}/api/intent-interpreter/models`);
+      assert.equal(admitted.status, 200);
+      assert.equal((await admitted.json()).ok, true);
+    } finally { await new Promise(resolve => server.close(resolve)); }
+  } finally { await close(); }
+});
+
+test('optimize handler prepares the call and reports preparation failure as a MODEL_ERROR event', async () => {
+  const seen = [];
+  const llm = {
+    async prepareCall(config) { seen.push(config); return { config: { ...config, maxTokens: 4096 }, async *stream(options) { yield { type: 'text-delta', index: 0, text: '准备调用通过' }; yield { type: 'finish', reason: { kind: 'stop' } }; } }; },
+    listProviders: async () => [{ id: 'test', name: 'Test' }],
+    listModels: async () => [{ id: 'fast', name: 'Fast' }],
+  };
+  const handler = plugin.createOptimizeHandler({ llm, getConfig: () => ({ optimizeEnabled: true }) });
+  const { base, close } = await serve(handler);
+  try {
+    const r = await fetch(`${base}/optimize`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(VALID_BODY) });
+    const events = await ndjson(r);
+    assert.equal(events.at(-1).type, 'done');
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0], { provider: 'test', model: 'fast', maxTokens: 4096 });
+    const failing = { ...llm, async prepareCall() { throw new Error('model not available'); } };
+    const failingHandler = plugin.createOptimizeHandler({ llm: failing, getConfig: () => ({ optimizeEnabled: true }) });
+    const served = await serve(failingHandler);
+    try {
+      const rr = await fetch(`${served.base}/optimize`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(VALID_BODY) });
+      const ev = await ndjson(rr);
+      assert.equal(ev.at(-1).type, 'error');
+      assert.equal(ev.at(-1).code, 'MODEL_ERROR');
+    } finally { await served.close(); }
   } finally { await close(); }
 });
 

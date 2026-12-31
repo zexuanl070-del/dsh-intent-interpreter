@@ -194,12 +194,18 @@ export function normalizeDockState(value) {
   const latest = value?.latest;
   if (typeof latest !== 'object' || latest === null || Array.isArray(latest)) return null;
   if (!['ok', 'fallback', 'skipped'].includes(latest.status)) return null;
-  const strings = key => Array.isArray(latest[key]) ? latest[key].filter(v => typeof v === 'string').slice(0, LIMITS.maxItems) : [];
+  // The Host projection stores an ok result as `latest.brief.{kind,intent,...}`.
+  // Older builds and fixtures used a flat `latest` object; accept both so a
+  // persisted projection from either shape still renders.
+  const brief = latest.brief !== null && typeof latest.brief === 'object' && !Array.isArray(latest.brief)
+    ? latest.brief
+    : latest;
+  const strings = key => Array.isArray(brief[key]) ? brief[key].filter(v => typeof v === 'string').slice(0, LIMITS.maxItems) : [];
   return {
     latest: {
       status: latest.status,
-      kind: typeof latest.kind === 'string' ? latest.kind : '',
-      intent: typeof latest.intent === 'string' ? latest.intent : '',
+      kind: typeof brief.kind === 'string' ? brief.kind : '',
+      intent: typeof brief.intent === 'string' ? brief.intent : '',
       explicit: strings('explicit'), inferred: strings('inferred'), unknowns: strings('unknowns'),
       acceptance: strings('acceptance'), ambiguities: strings('ambiguities'),
       route: typeof latest.route === 'string' ? latest.route : '',
@@ -208,6 +214,13 @@ export function normalizeDockState(value) {
     okCount: Number.isSafeInteger(value.okCount) && value.okCount >= 0 ? value.okCount : 0,
     fallbackCount: Number.isSafeInteger(value.fallbackCount) && value.fallbackCount >= 0 ? value.fallbackCount : 0,
   };
+}
+
+/** Return 'half-route' when exactly one of provider/model is set. */
+export function routePairError(provider, model) {
+  const p = typeof provider === 'string' ? provider.trim() : '';
+  const m = typeof model === 'string' ? model.trim() : '';
+  return Boolean(p) !== Boolean(m) ? 'half-route' : null;
 }
 
 /** Normalize the model catalog rendered by the settings section. */

@@ -98,3 +98,34 @@ test('normalizeDockState and normalizeModelCatalog bound untrusted input', () =>
   const catalog = core.normalizeModelCatalog({ groups: [{ id: 'p', name: 'P', models: [{ id: 'm', name: 'M' }, 'bad'] }] });
   assert.deepEqual(catalog.groups[0].models, [{ id: 'm', name: 'M' }]);
 });
+
+test('normalizeDockState reads the real nested latest.brief shape and keeps flat compatibility', () => {
+  const nested = core.normalizeDockState({
+    latest: {
+      status: 'ok', route: 'p/m',
+      brief: { kind: 'build', intent: '整理桌面', explicit: ['按类型'], inferred: ['不删除'], unknowns: [], acceptance: ['归类完成'], ambiguities: ['归档或清理'] },
+    },
+    okCount: 2, fallbackCount: 1,
+  });
+  assert.equal(nested.latest.kind, 'build');
+  assert.equal(nested.latest.intent, '整理桌面');
+  assert.deepEqual(nested.latest.explicit, ['按类型']);
+  assert.deepEqual(nested.latest.inferred, ['不删除']);
+  assert.deepEqual(nested.latest.acceptance, ['归类完成']);
+  assert.deepEqual(nested.latest.ambiguities, ['归档或清理']);
+  assert.equal(nested.latest.route, 'p/m');
+  assert.equal(nested.okCount, 2);
+  assert.equal(nested.fallbackCount, 1);
+  const fallback = core.normalizeDockState({ latest: { status: 'fallback', route: 'p/m', reason: 'timeout' }, okCount: 0, fallbackCount: 3 });
+  assert.equal(fallback.latest.reason, 'timeout');
+  assert.equal(fallback.latest.kind, '');
+  assert.equal(fallback.fallbackCount, 3);
+});
+
+test('routePairError requires provider and model together', () => {
+  assert.equal(core.routePairError('', ''), null);
+  assert.equal(core.routePairError('p', 'm'), null);
+  assert.equal(core.routePairError(' p ', ' m '), null);
+  assert.equal(core.routePairError('p', ''), 'half-route');
+  assert.equal(core.routePairError('', 'm'), 'half-route');
+});

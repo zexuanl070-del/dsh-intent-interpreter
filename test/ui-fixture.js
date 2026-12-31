@@ -27,7 +27,14 @@
     root: null,
     pluginExports: null,
     // Composer input state (mirrors InputState from DSH 0.4.0).
-    input: { draft: '', draftRev: 1, phase: 'plain', occurrences: [], attachmentIds: [], queue: [] },
+    input: { draft: '', draftRev: 1, phase: 'plain', occurrences: [], quotes: [], claim: undefined, attachmentIds: [], queue: [] },
+    // Real DSH modelSelection projection: next is the pending selection,
+    // lastUsed the selection from the latest recorded request.
+    modelSelection: { next: { provider: 'deepseek', model: 'deepseek-flash' }, lastUsed: { provider: 'deepseek', model: 'deepseek-flash' } },
+    sessionId: 'session-a',
+    sessionSubscribers: new Set(),
+    projectionSubscribers: new Set(),
+    configForm: { status: 'ready', writable: true },
     inputSubscribers: new Set(),
     inputActionsLog: [],
     applyAttempts: [],
@@ -56,12 +63,20 @@
     for (const listener of [...fixture.inputSubscribers]) listener();
   }
   const inputActions = {
-    captureInsertion() { return { draftRev: fixture.input.draftRev, selection: { from: fixture.input.draft.length, to: fixture.input.draft.length } }; },
+    // Real DSH returns the live caret/selection as { start, end, draftRev } in
+    // detect coordinates. A collapsed caret at the end of the draft must NOT
+    // be mistaken for a whole-draft replacement span.
+    captureInsertion() {
+      const at = fixture.input.draft.length;
+      return { start: at, end: at, draftRev: fixture.input.draftRev };
+    },
     insertText(text, span) {
       fixture.inputActionsLog.push({ op: 'insertText', text, span });
       if (!span || span.draftRev !== fixture.input.draftRev) return false;
       if (fixture.input.phase !== 'plain') return false;
-      setInput({ draft: text });
+      if (!Number.isInteger(span.start) || !Number.isInteger(span.end) || span.start < 0 || span.end < span.start || span.end > fixture.input.draft.length) return false;
+      const next = fixture.input.draft.slice(0, span.start) + text + fixture.input.draft.slice(span.end);
+      setInput({ draft: next });
       return true;
     },
     setDraft(text) {
@@ -112,7 +127,7 @@
   const configForms = {
     get(ns) {
       const form = {
-        getSnapshot: () => ({ value: { ...fixture.config }, revision: 1, status: 'ready' }),
+        getSnapshot: () => ({ value: { ...fixture.config }, revision: 1, status: fixture.configForm.status, writable: fixture.configForm.writable }),
         subscribe: listener => { fixture.configSubscribers.add(listener); return () => fixture.configSubscribers.delete(listener); },
         mutate: async (ops, revision) => {
           fixture.saves.push({ ops, revision });
@@ -137,6 +152,14 @@
       },
     });
   }
+  function hangingStream(events) {
+    return new ReadableStream({
+      start(controller) {
+        for (const event of events) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
+        // Never closes: lets tests exercise Cancel/Close/session-switch aborts.
+      },
+    });
+  }
   const originalFetch = window.fetch.bind(window);
   window.fetch = async (url, init = {}) => {
     const target = String(url);
@@ -146,6 +169,7 @@
       if (scripted.promise) await scripted.promise;
       if (!scripted.ok) return new Response(JSON.stringify(scripted.json ?? {}), { status: scripted.status ?? 500, headers: { 'content-type': 'application/json' } });
       if (scripted.json) return new Response(JSON.stringify(scripted.json), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (scripted.hang) return new Response(hangingStream(scripted.events ?? []), { status: 200, headers: { 'content-type': 'application/x-ndjson' } });
       return new Response(streamFrom(scripted.events ?? [], scripted.delayMs ?? 0), { status: 200, headers: { 'content-type': 'application/x-ndjson' } });
     }
     if (target.includes('/api/intent-interpreter/models')) {
@@ -172,11 +196,28 @@
         listener => localeService.subscribe(listener),
         () => fixture.locale, () => fixture.locale,
       );
+      React.useSyncExternalStore(
+        listener => { fixture.sessionSubscribers.add(listener); return () => fixture.sessionSubscribers.delete(listener); },
+        () => fixture.sessionId, () => fixture.sessionId,
+      );
       const t = key => (fixture.locale === 'en' ? en : zh)[key] ?? key;
       const section = fixture.registrations.find(r => r.name === 'settings.section');
       const docks = fixture.registrations.filter(r => r.name === 'conversation.composer.dock');
       const right = fixture.registrations.find(r => r.name === 'conversation.input.right');
       const overlay = fixture.registrations.find(r => r.name === 'conversation.input.overlay');
+      // Real useProjection(key, selector?) is a subscription hook over the
+      // session projection store, not a one-shot read.
+      const useProjection = (key, selector) => React.useSyncExternalStore(
+        listener => { fixture.projectionSubscribers.add(listener); return () => fixture.projectionSubscribers.delete(listener); },
+        () => {
+          const value = key === 'modelSelection' ? fixture.modelSelection : key === 'intentInterpreter' ? fixture.projection : undefined;
+          return typeof selector === 'function' ? selector(value) : value;
+        },
+        () => {
+          const value = key === 'modelSelection' ? fixture.modelSelection : key === 'intentInterpreter' ? fixture.projection : undefined;
+          return typeof selector === 'function' ? selector(value) : value;
+        },
+      );
       // DSH merges a slot registration's inject() result into the component props.
       const injected = (r, extra = {}) => ({ ...(typeof r.options.inject === 'function' ? r.options.inject() : {}), ...extra });
       // (DSH flattens a slot's inject() result into component props, exactly as above.)
@@ -189,19 +230,19 @@
           h('h2', null, 'Dock'),
           ...docks.map((dock, i) => h(React.Fragment, { key: dock.id || i },
             dock.id === 'intent-interpreter-undo'
-              ? h(dock.component, injected(dock, { t, useInput, inputActions }))
-              : h(dock.component, injected(dock, { t, useProjection: () => fixture.projection })),
+              ? h(dock.component, injected(dock, { t, useInput, inputActions, sessionId: fixture.sessionId }))
+              : h(dock.component, injected(dock, { t, useProjection, sessionId: fixture.sessionId })),
           )),
         ),
         right && h('section', { className: 'fixture-section', 'data-fixture': 'composer' },
           h('h2', null, 'Composer'),
           h('div', { className: 'fixture-composer', 'data-composer-card': 'true' },
             h('div', { className: 'fixture-overlay-anchor', 'data-composer-overlay': 'true' },
-              overlay && h(overlay.component, injected(overlay, { t, useInput, inputActions })),
+              overlay && h(overlay.component, injected(overlay, { t, useInput, inputActions, useProjection, sessionId: fixture.sessionId })),
             ),
             h('textarea', { className: 'fixture-draft', value: fixture.input.draft, readOnly: true, 'aria-label': 'draft' }),
             h('div', { className: 'fixture-toolbar' },
-              h(right.component, injected(right, { t, useInput, inputActions })),
+              h(right.component, injected(right, { t, useInput, inputActions, useProjection, sessionId: fixture.sessionId })),
             ),
           ),
         ),
@@ -209,7 +250,15 @@
     };
   }
 
-  fixture.projection = { latest: { status: 'ok', kind: 'build', intent: '按类型整理桌面', explicit: ['按类型'], inferred: ['不删除文件'], unknowns: [], acceptance: ['桌面文件已归类'], ambiguities: ['整理可能指归档或清理'], route: 'test/fast' }, okCount: 1, fallbackCount: 0 };
+  // Real Host projection shape: the brief lives under latest.brief, while
+  // route/status sit on latest. Older flat fixtures are covered by core tests.
+  fixture.projection = {
+    latest: {
+      status: 'ok', route: 'test/fast',
+      brief: { kind: 'build', intent: '按类型整理桌面', explicit: ['按类型'], inferred: ['不删除文件'], unknowns: [], acceptance: ['桌面文件已归类'], ambiguities: ['整理可能指归档或清理'] },
+    },
+    okCount: 1, fallbackCount: 0,
+  };
 
   window.__fixture = {
     get registrations() { return fixture.registrations; },
@@ -218,7 +267,11 @@
     get inputActionsLog() { return fixture.inputActionsLog; },
     get optimizeRequests() { return fixture.optimizeRequests; },
     get projection() { return fixture.projection; },
-    set projection(v) { fixture.projection = v; },
+    set projection(v) { fixture.projection = v; for (const listener of [...fixture.projectionSubscribers]) listener(); },
+    get modelSelection() { return fixture.modelSelection; },
+    setModelSelection(v) { fixture.modelSelection = v; for (const listener of [...fixture.projectionSubscribers]) listener(); },
+    setSessionId(id) { fixture.sessionId = id; for (const listener of [...fixture.sessionSubscribers]) listener(); },
+    setConfigForm(patch) { Object.assign(fixture.configForm, patch); fixture.configSubscribers.forEach(listener => listener()); },
     setInput,
     setConfig(patch) { Object.assign(fixture.config, patch); fixture.configSubscribers.forEach(listener => listener()); },
     setLocale(id) { localeService.setActive(id); },

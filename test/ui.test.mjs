@@ -102,7 +102,7 @@ async function waitFor(fn, label, timeout = 5000) {
     await page.waitForTimeout(30);
   }
 }
-const resultText = () => page.locator('[data-dii-result]').innerText();
+const resultText = () => page.locator('[data-dii-result]').evaluate(el => el.tagName === 'TEXTAREA' ? el.value : el.innerText);
 const draft = () => page.evaluate(() => window.__fixture.input.draft);
 
 function chunked(text, pieces = 4) {
@@ -168,6 +168,8 @@ try {
   await waitFor(async () => (await draft()) === '请按类型整理桌面，并给出归类结果。', 'draft replaced');
   const action = await page.evaluate(() => window.__fixture.inputActionsLog.find(a => a.op === 'insertText'));
   check(action && action.span && typeof action.span.draftRev === 'number', 'replace used insertText with a captured span');
+  check(action.span.start === 0 && action.span.end === '帮我按类型整理桌面'.length, 'replace span covers the whole draft, not the caret');
+  check(action.span.start !== 7 && action.span.end !== 7, 'replace did not use the collapsed caret at draft end');
   // Undo lives in the composer dock (outside the panel) right after replacement.
   await waitFor(async () => (await page.locator('[data-dii-undo] button').count()) === 1, 'undo affordance appears after replace');
   await page.locator('[data-dii-undo] button').click();
@@ -198,6 +200,7 @@ try {
   await waitFor(async () => (await resultText()).includes('迭代后的内容'), 'iterate result streamed');
   const second = await page.evaluate(() => window.__fixture.optimizeRequests[0]);
   check(second.body.mode === 'iterate' && second.body.instruction === '再短一点' && second.body.language === 'en', 'iterate request carries mode, note and language');
+  check(second.body.provider === 'deepseek' && second.body.model === 'deepseek-flash', 'request carries the session modelSelection provider/model');
 
   // conflict: draft changes while the result is displayed → no auto replace
   await page.evaluate(() => { window.__fixture.setInput({ draft: '冲突测试草稿 {{name}}' }); });
@@ -261,7 +264,83 @@ try {
   check(cardText.includes('按类型整理桌面'), 'brief card shows intent');
   check(cardText.includes('不删除文件'), 'brief card shows inferred items');
   check(cardText.includes('验收标准') && cardText.includes('桌面文件已归类'), 'brief card shows acceptance');
+  check((await page.locator('[data-dii-dock]').innerText()).includes('构建制作'), 'dock label reads the real nested latest.brief.kind');
+  check(cardText.includes('test/fast'), 'brief card reads route from latest.route');
   await page.locator('[data-dii-dock]').click();
+
+  // ---- Regression: result editing is re-validated before write-back ----
+  await page.evaluate(() => { window.__fixture.setInput({ draft: '保留 {{name}} 和 https://example.com/a', occurrences: [] }); window.__fixture.resetLog(); });
+  await page.evaluate(() => window.__fixture.queueOptimize([{ ok: true, events: window.__chunked('保留 {{name}} 和 https://example.com/a，并输出表格。') }]));
+  await page.locator('[data-dii-optimize]').click();
+  await waitFor(async () => (await page.locator('[data-dii-panel]').count()) === 1, 'panel opens for editable result');
+  await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+  await waitFor(async () => (await page.locator('[data-dii-panel] textarea[aria-label="结果"]').count()) === 1, 'done result is editable');
+  await page.locator('[data-dii-panel] textarea[aria-label="结果"]').fill('丢掉了变量和链接');
+  await page.locator('[data-dii-panel] button', { hasText: '替换草稿' }).click();
+  await waitFor(async () => (await page.locator('[data-dii-panel]').innerText()).includes('未写回'), 'edited result re-validated on replace');
+  check((await draft()) === '保留 {{name}} 和 https://example.com/a', 'edited infidelity does not touch the draft');
+  await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
+
+  // ---- Regression: incomplete stream / user cancel never allow write-back ----
+  await page.evaluate(() => { window.__fixture.setInput({ draft: '流中断测试', occurrences: [] }); window.__fixture.resetLog(); });
+  await page.evaluate(() => window.__fixture.queueOptimize([{ ok: true, events: [{ type: 'meta', route: 'deepseek/deepseek-flash', mode: 'concise' }, { type: 'delta', text: '半截结果' }] }]));
+  await page.locator('[data-dii-optimize]').click();
+  await waitFor(async () => (await page.locator('[data-dii-panel]').count()) === 1, 'panel opens for incomplete stream');
+  await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+  await waitFor(async () => (await page.locator('[data-dii-panel] [role="alert"]').innerText()).includes('没有正常结束'), 'incomplete stream reported');
+  check((await page.locator('[data-dii-panel] button', { hasText: /替换草稿|覆盖草稿/ }).count()) === 0, 'incomplete stream cannot be written back');
+  check((await page.locator('[data-dii-panel] button', { hasText: '复制' }).count()) === 1, 'partial result remains copyable');
+  check((await draft()) === '流中断测试', 'incomplete stream leaves draft untouched');
+  await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
+
+  await page.evaluate(() => { window.__fixture.queueOptimize([{ ok: true, hang: true, events: [{ type: 'meta', route: 'deepseek/deepseek-flash', mode: 'concise' }, { type: 'delta', text: '已生成一部分' }] }]); });
+  await page.locator('[data-dii-optimize]').click();
+  await waitFor(async () => (await page.locator('[data-dii-panel]').count()) === 1, 'panel opens for cancel test');
+  await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+  await waitFor(async () => (await resultText()).includes('已生成一部分'), 'partial stream visible before cancel');
+  await page.locator('[data-dii-panel] button', { hasText: '取消' }).click();
+  await waitFor(async () => (await page.locator('[data-dii-panel] [role="alert"]').innerText()).includes('已取消'), 'cancel shows stopped state');
+  check((await page.locator('[data-dii-panel] button', { hasText: /替换草稿|覆盖草稿/ }).count()) === 0, 'cancelled stream cannot be written back');
+  check((await draft()) === '流中断测试', 'cancel leaves draft untouched');
+  await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
+
+  // ---- Regression: Overwrite validates fidelity against the CURRENT draft ----
+  await page.evaluate(() => { window.__fixture.setInput({ draft: '原始草稿', occurrences: [], quotes: [] }); window.__fixture.resetLog(); });
+  await page.evaluate(() => window.__fixture.queueOptimize([{ ok: true, events: window.__chunked('改写后的结果') }]));
+  await page.locator('[data-dii-optimize]').click();
+  await waitFor(async () => (await page.locator('[data-dii-panel]').count()) === 1, 'panel opens for overwrite fidelity test');
+  await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+  await waitFor(async () => (await resultText()).includes('改写后的结果'), 'result ready for overwrite fidelity test');
+  await page.evaluate(() => window.__fixture.setInput({ draft: '新草稿含有 {{keep}}' }));
+  await waitFor(async () => (await page.locator('[data-dii-panel] button', { hasText: '覆盖草稿' }).count()) === 1, 'overwrite offered after draft change');
+  await page.locator('[data-dii-panel] button', { hasText: '覆盖草稿' }).click();
+  await waitFor(async () => (await page.locator('[data-dii-panel]').innerText()).includes('未写回'), 'overwrite re-validates against current draft');
+  check((await draft()) === '新草稿含有 {{keep}}', 'overwrite blocked when current draft variable would be lost');
+  await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
+
+  // ---- Regression: quoted draft (atomic editor node) cannot be replaced ----
+  await page.evaluate(() => { window.__fixture.setInput({ draft: '引用草稿内容', occurrences: [], quotes: [{ offset: 0, length: 4, text: '引用草稿' }] }); window.__fixture.resetLog(); });
+  await page.evaluate(() => window.__fixture.queueOptimize([{ ok: true, events: window.__chunked('改写引用草稿') }]));
+  await page.locator('[data-dii-optimize]').click();
+  await waitFor(async () => (await page.locator('[data-dii-panel]').count()) === 1, 'panel opens for quote test');
+  check((await page.locator('[data-dii-panel]').innerText()).includes('@ 引用'), 'quote draft shows atomic-node warning');
+  await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+  await waitFor(async () => (await resultText()).includes('改写引用草稿'), 'quote result streamed');
+  check((await page.locator('[data-dii-panel] button', { hasText: /替换草稿|覆盖草稿/ }).count()) === 0, 'quoted draft replacement blocked');
+  await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
+  await page.evaluate(() => { window.__fixture.setInput({ quotes: [], claim: undefined }); });
+
+  // ---- Regression: switching session cancels the panel and blocks stale undo ----
+  await page.evaluate(() => { window.__fixture.setSessionId('session-b'); window.__fixture.setInput({ draft: '另一个会话的草稿', occurrences: [] }); });
+  await page.evaluate(() => window.__fixture.queueOptimize([{ ok: true, hang: true, events: [{ type: 'meta', route: 'deepseek/deepseek-flash', mode: 'concise' }, { type: 'delta', text: '会话说 A 的结果' }] }]));
+  await page.locator('[data-dii-optimize]').click();
+  await waitFor(async () => (await page.locator('[data-dii-panel]').count()) === 1, 'panel opens for session switch test');
+  await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+  await waitFor(async () => (await resultText()).includes('会话说 A 的结果'), 'stream started in session-b');
+  await page.evaluate(() => window.__fixture.setSessionId('session-c'));
+  await waitFor(async () => (await page.locator('[data-dii-panel]').count()) === 0, 'switching session closes the panel');
+  check((await draft()) === '另一个会话的草稿', 'session switch leaves the other draft untouched');
+  await page.evaluate(() => window.__fixture.setSessionId('session-a'));
 
   // locale switch updates labels
   await page.evaluate(() => window.__fixture.setLocale('en'));
@@ -271,6 +350,7 @@ try {
   await waitFor(async () => (await page.locator('[data-dii-optimize]').innerText()).includes('优化'), 'Chinese label restored');
 
   // settings save includes optimizer fields
+  const draftBeforeSave = await draft();
   await page.locator('[data-fixture="settings"] input[type="checkbox"]').nth(1).uncheck();
   await page.locator('[data-fixture="settings"] button', { hasText: '保存' }).click();
   await waitFor(async () => (await page.evaluate(() => window.__fixture.saves.length)) === 1, 'settings save recorded');
@@ -278,9 +358,29 @@ try {
   check(saved.ops.some(op => op.path[0] === 'optimizeEnabled' && op.value === false), 'save writes optimizeEnabled=false');
   check(saved.ops.some(op => op.path[0] === 'optimizeLanguage'), 'save writes optimizeLanguage');
   check(saved.ops.some(op => op.path[0] === 'optimizeProvider'), 'save writes optimizeProvider');
-  check((await draft()) === '再试一次', 'saving settings does not touch the draft');
+  check((await draft()) === draftBeforeSave, 'saving settings does not touch the draft');
+
+  // Read-only form disables controls and does not save.
+  await page.evaluate(() => window.__fixture.setConfigForm({ writable: false }));
+  await waitFor(async () => (await page.locator('[data-fixture="settings"] button', { hasText: '保存' }).isDisabled()), 'read-only settings disable Save');
+  check((await page.locator('[data-fixture="settings"]').innerText()).includes('只能查看设置'), 'read-only settings explain why');
+  check((await page.locator('[data-fixture="settings"] input[type="checkbox"]').first().isDisabled()), 'read-only settings disable checkboxes');
+  await page.evaluate(() => window.__fixture.setConfigForm({ writable: true }));
+  await page.evaluate(() => window.__fixture.setConfig({ optimizeEnabled: true }));
+  await waitFor(async () => !(await page.locator('[data-dii-optimize]').isDisabled()), 'optimizer button re-enabled before ref-lock test');
+
+  // @ references block replacing even if the live draft no longer reports occurrences.
+  await page.evaluate(() => { window.__fixture.setInput({ draft: '看看 @file.js', occurrences: [{ from: 3, to: 11 }] }); window.__fixture.resetLog(); window.__fixture.queueOptimize([{ ok: true, events: window.__chunked('请审查 @file.js') }]); });
+  await page.locator('[data-dii-optimize]').click();
+  await waitFor(async () => (await page.locator('[data-dii-panel]').count()) === 1, 'panel opens for ref-lock test');
+  await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+  await waitFor(async () => (await resultText()).includes('请审查 @file.js'), 'ref-lock result streamed');
+  await page.evaluate(() => window.__fixture.setInput({ occurrences: [] }));
+  check((await page.locator('[data-dii-panel] button', { hasText: /替换草稿|覆盖草稿/ }).count()) === 0, 'refs captured at request time keep replacement blocked');
+  await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
 
   // disabled by config hides the optimize button
+  await page.evaluate(() => window.__fixture.setConfig({ optimizeEnabled: false }));
   await waitFor(async () => await page.locator('[data-dii-optimize]').isDisabled(), 'button disabled when optimizeEnabled=false in config');
 
   check(errors.length === 0, `no console/page errors: ${errors.join(' | ')}`);

@@ -9,6 +9,7 @@ A prompt-optimizer and intent-brief plugin for DeepSeek Harness: rewrite your dr
 A compact **✨ Optimize** button sits next to the composer controls. Click it and your draft is rewritten into a clearer prompt, streamed into a panel with the model, elapsed time and token usage. You decide what happens next:
 
 - **Replace draft** — writes the result into the composer (you still press Send yourself; nothing is auto-sent).
+- **Edit the result** — the completed result is an editable text area; write-back re-checks fidelity after your edits.
 - **Copy** — clipboard only.
 - **Discard** — closes the panel and keeps your draft.
 - **Undo** — appears in the composer dock after a replacement and restores your previous draft.
@@ -39,7 +40,7 @@ The DSH plugin is not published to npm yet. In DSH, open **Plugins**, enable **C
 https://cdn.jsdelivr.net/gh/zexuanl070-del/dsh-intent-interpreter@main/market/index.json
 ```
 
-GitHub raw also serves the same file (`https://raw.githubusercontent.com/zexuanl070-del/dsh-intent-interpreter/main/market/index.json`) if jsDelivr is not reachable. Install **Prompt Optimizer / Intent Interpreter** from the list; the index pins the v0.4.0 git commit. The index file passes the official `@deepseek-ai/dsh-plugin-market-index` format-1 parser. This route has not been installed into a live DSH profile by this repository. Details: [`market/README.md`](market/README.md).
+GitHub raw also serves the same file (`https://raw.githubusercontent.com/zexuanl070-del/dsh-intent-interpreter/main/market/index.json`) if jsDelivr is not reachable. Install **Prompt Optimizer / Intent Interpreter** from the list; the index pins the current v0.5.0 git commit. The index file passes the official `@deepseek-ai/dsh-plugin-market-index` format-1 parser. This route has not been installed into a live DSH profile by this repository. Details: [`market/README.md`](market/README.md).
 
 ## Configure
 
@@ -60,7 +61,7 @@ The optimizer routes are `POST /api/intent-interpreter/optimize` (NDJSON event s
 
 ## Verification
 
-Tested against the real `@deepseek-ai/dsh-agent-loop` 0.4.0-rc.2 in an isolated in-memory harness with a stub model, and the built browser bundle in real Chromium against an in-memory 0.4.0 contract fixture. 78 Node tests + 48 browser checks pass; the plugin is not installed into a live profile by this repository. See [`CHANGELOG.md`](CHANGELOG.md) for exact scope and known limits.
+Tested against the real `@deepseek-ai/dsh-agent-loop` 0.4.0-rc.2 in an isolated in-memory harness with a stub model, and the built browser bundle in real Chromium against an in-memory 0.4.0 contract fixture. 68 Node tests + 66 isolated browser checks + 16 universal tests pass (v0.5.0); the plugin is not installed into a live profile by this repository. See [`CHANGELOG.md`](CHANGELOG.md) for exact scope and known limits.
 
 ## Universal version (any AI CLI)
 

@@ -354,6 +354,7 @@ export async function resolveOptimizeRoute({ config, request, sessionSelection, 
   if (config?.optimizeProvider || config?.optimizeModel) {
     const configured = pairOf(config.optimizeProvider, config.optimizeModel);
     if (configured.kind === 'invalid-route') return { kind: 'invalid-route' };
+    if (configured.kind !== 'ok') return { kind: 'invalid-route' };
     return configured;
   }
   const picked = pairOf(request?.provider, request?.model);
@@ -473,7 +474,7 @@ export function createOptimizeHandler({ llm, getConfig, getDefaultSelection, tim
       defaultSelection: typeof getDefaultSelection === 'function' ? getDefaultSelection() : undefined, llm,
     });
     if (route.kind !== 'ok') {
-      sendJson(res, 200, { ok: false, error: { code: route.kind === 'no-model' ? 'NO_MODEL' : 'INVALID_ROUTE', message: route.kind === 'no-model' ? OPTIMIZE_ERRORS.NO_MODEL : OPTIMIZE_ERRORS.INVALID_ROUTE } });
+      sendJson(res, route.kind === 'no-model' ? 409 : 400, { ok: false, error: { code: route.kind === 'no-model' ? 'NO_MODEL' : 'INVALID_ROUTE', message: route.kind === 'no-model' ? OPTIMIZE_ERRORS.NO_MODEL : OPTIMIZE_ERRORS.INVALID_ROUTE } });
       return;
     }
     const messages = buildOptimizeMessages(request, request.resolvedMode);
@@ -495,13 +496,20 @@ export function createOptimizeHandler({ llm, getConfig, getDefaultSelection, tim
     const timer = setTimeout(() => controller.abort(new Error('timeout')), Math.max(minTimeoutMs, Number(timeoutMs) || OPTIMIZE_LIMITS.timeoutMs));
     timer.unref?.();
     try {
-      const stream = llm.stream({
+      const requestOptions = {
         provider: route.provider, model: route.model,
         system: messages[0].content[0].text,
         messages: [{ role: 'user', content: [{ type: 'text', text: messages[1].content[0].text }] }],
         maxTokens: OPTIMIZE_LIMITS.maxOutputTokens,
         signal: controller.signal,
-      });
+      };
+      // Resolve the adapter generation and call defaults once, then dispatch
+      // the prepared handle with the same controls. If preparation fails, the
+      // failure is reported as a MODEL_ERROR instead of leaving an empty 200.
+      const prepared = typeof llm.prepareCall === 'function'
+        ? await llm.prepareCall({ provider: route.provider, model: route.model, maxTokens: OPTIMIZE_LIMITS.maxOutputTokens }, controller.signal)
+        : undefined;
+      const stream = prepared ? prepared.stream({ ...requestOptions, ...prepared.config }) : llm.stream(requestOptions);
       for await (const chunk of stream) {
         if (controller.signal.aborted) break;
         if (!chunk || typeof chunk !== 'object') continue;
@@ -548,10 +556,21 @@ export function registerOptimizeRoutes(ctx, rawConfig) {
   const getDefaultSelection = () => {
     try { return ctx.get?.('agentDefaultModel')?.currentSelection?.() ?? undefined; } catch { return undefined; }
   };
-  const guarded = handler => async (req, res) => {
+  const guarded = handler => async (req, res, peer) => {
     try {
+      // DSH 0.4 WebServer authorizes routes before calling the handler and
+      // passes the admitted Peer. For older carriers, or a handler invoked
+      // directly, keep the connection fence: prefer requestRejection, then
+      // admit(), and add no extra check only when neither exists.
       const connection = typeof ctx.get === 'function' ? ctx.get('connection') : ctx.connection;
-      const rejection = typeof connection?.requestRejection === 'function' ? connection.requestRejection(req) : undefined;
+      let rejection;
+      if (peer === undefined && typeof connection?.requestRejection === 'function') {
+        rejection = await connection.requestRejection(req);
+      } else if (peer === undefined && typeof connection?.admit === 'function') {
+        const facts = { ...req, url: typeof req.url === 'string' ? `http://${req.headers?.host ?? '127.0.0.1'}${req.url}` : req.url };
+        const admission = await connection.admit(facts);
+        rejection = admission?.rejection;
+      }
       if (rejection !== undefined) { res.statusCode = rejection; res.end(); return; }
       await handler(req, res);
     } catch (error) {

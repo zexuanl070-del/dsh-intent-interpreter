@@ -19,17 +19,19 @@ A **✨ Optimize** button sits in the composer toolbar. Clicking it opens a pane
 
 ### Host routes
 
-- `POST /api/intent-interpreter/optimize` — request JSON `{draft, mode, language, instruction?, provider?, model?}`; response `application/x-ndjson` with `meta`, `delta`, `usage`, then `done` or `error`. Validation failures answer JSON with 400/405/413/415; `NO_MODEL`/`INVALID_ROUTE`/`DISABLED` answer a JSON 200/403 error before streaming.
+- `POST /api/intent-interpreter/optimize` — request JSON `{draft, mode, language, instruction?, provider?, model?}`; response `application/x-ndjson` with `meta`, `delta`, `usage`, then `done` or `error`. Validation failures answer JSON with 400/405/413/415; `NO_MODEL` answers 409, `INVALID_ROUTE` 400, `DISABLED` 403 — all before streaming.
 - `GET /api/intent-interpreter/models` — `{ok, current, optimizer, groups:[{provider,name,models:[{id,name}]}]}`.
 
-Both are registered as exact `auth: "required"` routes; when the `connection` service exists its `requestRejection` is also applied. Without a web server the routes are skipped and briefs still work. Route resolution: optimizer config → request pick → session selection → host default → first listed model. A half-set provider/model pair is an error.
+Both are registered as exact `auth: "required"` routes. DSH 0.4's WebServer authorizes the route and passes the admitted Peer; when a handler is invoked without a peer it falls back to `connection.requestRejection`, then `connection.admit()`. Without a web server the routes are skipped and briefs still work. Route resolution: optimizer config → request pick → session selection → host default → first listed model. A half-set provider/model pair is an error.
 
 ### Safety
 
 - The draft is framed as untrusted JSON data inside a fixed system prompt; no tools are exposed; the draft and result are not stored or logged.
-- Write-back uses `insertText(result, span)` with the draft revision captured at click; a changed draft yields **Overwrite draft** instead of a silent replace. Drafts with `@` references can only be copied.
+- Write-back uses `insertText(result, span)` with a whole-draft span `{ start: 0, end: draft.length, draftRev }` captured at click (`captureInsertion()` only returns the live caret/selection); a changed draft (revision or text) yields **Overwrite draft** instead of a silent replace. Drafts with `@` references can only be copied, including references captured when the request started.
 - Fidelity check: results missing a `{{variable}}`, a fenced code block, or a URL from the draft are shown but not written back; empty, oversized, truncated or tool-calling results become errors.
-- Cancellation on panel close/unmount; a 30-second undo window in the composer dock.
+- The completed result is editable before write-back; replacement re-runs the fidelity check on the edited text.
+- Incomplete streams (no `done` event) and malformed NDJSON become errors: partial text stays copyable but cannot be written back. Cancel stops immediately and ignores late deltas.
+- Cancellation on panel close/unmount or session switch; undo entries are scoped to the session that created them and expire after a 30-second window in the composer dock.
 
 ## 2. Intent brief
 

@@ -212,9 +212,26 @@ export function normalizeUsage(usage) {
   const pick = key => Number.isFinite(usage[key]) && usage[key] >= 0 ? usage[key] : null;
   const inputTokens = pick('inputTokens');
   const outputTokens = pick('outputTokens');
-  const totalTokens = pick('totalTokens');
-  if (inputTokens === null && outputTokens === null && totalTokens === null) return null;
-  return { inputTokens, outputTokens, totalTokens: totalTokens ?? ((inputTokens ?? 0) + (outputTokens ?? 0)) };
+  const cacheReadTokens = pick('cacheReadTokens');
+  const cacheWriteTokens = pick('cacheWriteTokens');
+  const reasoningTokens = pick('reasoningTokens');
+  const reportedTotal = pick('totalTokens');
+  const parts = [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens].filter(value => value !== null);
+  if (parts.length === 0 && reportedTotal === null) return null;
+  const totalTokens = reportedTotal ?? parts.reduce((sum, value) => sum + value, 0);
+  return {
+    inputTokens, outputTokens, totalTokens,
+    ...cacheReadTokens === null ? {} : { cacheReadTokens },
+    ...cacheWriteTokens === null ? {} : { cacheWriteTokens },
+    ...reasoningTokens === null ? {} : { reasoningTokens },
+  };
+}
+
+/** Human-friendly elapsed seconds: one decimal below 10s, whole seconds above. */
+export function formatElapsedSeconds(ms) {
+  const value = Number.isFinite(ms) && ms >= 0 ? ms : 0;
+  if (value < 10_000) return String(Math.round(value / 100) / 10);
+  return String(Math.round(value / 1000));
 }
 
 /** Create a newline-buffered parser for the NDJSON event stream. */

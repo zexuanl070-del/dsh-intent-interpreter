@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 — 2026-12-31
+
+### Fixed — real DSH 0.4.0-rc.2 contract bugs
+
+- **Whole-draft replacement**: `captureInsertion()` returns the live caret/selection, not the whole draft. Replace now builds `{ start: 0, end: draft.length, draftRev }` so `insertText()` replaces the complete prompt instead of inserting at the caret or duplicating text. Draft changes are detected by revision OR text difference; captured `@` references keep replacement blocked even if the live occurrence list later changes. Quoted blocks and a command chip are atomic editor nodes with different detect/clipboard coordinates, so they are also copy-only.
+- **Intent brief dock**: `normalizeDockState` now reads the real Host projection shape `latest.brief.{kind,intent,explicit,inferred,unknowns,acceptance,ambiguities}` while keeping compatibility with the older flat fixture shape.
+- **Session model routing**: the optimizer reads `useProjection('modelSelection')` (`next ?? lastUsed`) instead of the non-existent `input.model`, so "Follow the session model" sends the model actually chosen in the composer.
+- **Real settings form**: Settings reads the full `ConfigFormSnapshot` (`status`, `writable`, `revision`, `value`) and only edits when ready; read-only forms explain why and disable Save. Half-set provider/model pairs are blocked before a host write; configured models absent from the catalog remain selectable instead of being silently cleared. Dirty edits are not overwritten by unrelated snapshots.
+- **Stream and cancellation states**: a response that ends without `done`, or contains malformed NDJSON, is reported as an error with partial text copyable but never writable back. Cancel now stops immediately (invalidates the in-flight reader before aborting), shows "Stopped", and ignores late deltas. Switching sessions cancels the request and closes the panel; undo entries are scoped to the session that created them.
+- **Editable results**: completed results can be edited before write-back, and replacement re-runs the fidelity check (variables, fenced code blocks, URLs) on the edited text. Overwrite validates against the current draft it would discard, not the older draft the request started from. Copy failure is visible; clipboard fallback is attempted when the async clipboard rejects.
+- **Host route correctness**: optimizer calls use `llm.prepareCall({ provider, model, maxTokens }, signal)` when available and merge the prepared config before `stream()`, reporting preparation failures as `MODEL_ERROR` events. `NO_MODEL` now answers HTTP 409 (not a JSON body with status 200); `INVALID_ROUTE` answers 400. Routes accept DSH 0.4's already-admitted `peer` argument and otherwise fall back to `connection.requestRejection` then `connection.admit()`.
+- **Usage and timing**: token usage preserves `cacheReadTokens`, `cacheWriteTokens` and `reasoningTokens` from real `TokenUsage` and derives a total from disjoint parts when the provider omits `totalTokens`; elapsed time shows one decimal below 10 s.
+
+### Tests
+
+- 68 Node tests + 66 isolated Chromium checks + 16 universal tests pass. Browser fixtures now mirror real DSH contracts (caret `captureInsertion`, whole-span `insertText`, nested projection, subscription-shaped `useProjection('modelSelection')`, snapshot-shaped settings form) instead of simplified stand-ins. Not validated by installing into a live DSH profile.
+
 ## 0.1.0
 
 - Initial release.
