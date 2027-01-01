@@ -1,7 +1,6 @@
 {
   "name": "dsh-intent-interpreter",
-  "version": "0.5.0",
-  "private": true,
+  "version": "0.5.1",
   "description": "Intent briefs plus a composer prompt optimizer for DeepSeek Harness: rewrite a draft into a clearer prompt (five modes, streamed, undoable, never auto-sent) and append a reviewable structured intent brief to each human message — originals are never modified.",
   "license": "MIT",
   "author": "zexuanl070-del",
@@ -26,7 +25,14 @@
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
-    "universal/**"
+    "universal/package.json",
+    "universal/bin/*.cjs",
+    "universal/lib/*.cjs",
+    "universal/hooks/*.cjs",
+    "universal/install.cjs",
+    "universal/docs/*.md",
+    "universal/README.md",
+    "universal/LICENSE"
   ],
   "keywords": [
     "deepseek-harness",

@@ -50,7 +50,7 @@ const en = {
   'settings.langAuto': 'Match the draft language',
   'settings.langZh': 'Chinese', 'settings.langEn': 'English',
   'settings.optimizeCost': 'Optimizing is one extra model call; nothing changes in your draft until you click Replace.',
-  'settings.loadingModels': 'Loading models…', 'settings.modelsUnavailable': 'Model list unavailable — type a provider and model instead.',
+  'settings.loadingModels': 'Loading models…', 'settings.modelsUnavailable': 'Model list unavailable — type a provider and model instead.', 'settings.retryModels': 'Retry',
   'settings.save': 'Save', 'settings.saveFailed': 'Could not save settings.', 'settings.saved': 'Saved.', 'settings.writeError': 'Write error',
   'settings.manualProvider': 'Provider id', 'settings.manualModel': 'Model id',
   'opt.button': 'Optimize', 'opt.buttonTitle': 'Rewrite this draft into a clearer prompt (never auto-sends)',
@@ -68,6 +68,7 @@ const en = {
   'opt.protocolError': 'The optimizer returned a response that could not be read.',
   'opt.replaceFailed': 'The draft could not be replaced safely. Copy the result instead.',
   'opt.emptyResult': 'The model returned no usable text. Nothing was written back.',
+  'opt.resultTooLong': 'The result exceeded the length limit. Nothing was written back.',
   'opt.retry': 'Retry',
   'opt.disabledHint': 'Prompt optimizer is turned off in settings.',
   'opt.busyHint': 'Wait for the current message to finish sending.',
@@ -117,7 +118,7 @@ const zh = {
   'settings.langAuto': '跟随原文语言',
   'settings.langZh': '中文', 'settings.langEn': 'English',
   'settings.optimizeCost': '每次优化都是一次额外模型调用；点「替换草稿」之前，你的草稿不会被改动。',
-  'settings.loadingModels': '正在加载模型…', 'settings.modelsUnavailable': '拿不到模型列表——可以直接填提供方和模型。',
+  'settings.loadingModels': '正在加载模型…', 'settings.modelsUnavailable': '拿不到模型列表——可以直接填提供方和模型。', 'settings.retryModels': '重试',
   'settings.save': '保存', 'settings.saveFailed': '无法保存设置。', 'settings.saved': '已保存。', 'settings.writeError': '写入失败',
   'settings.manualProvider': '提供方 ID', 'settings.manualModel': '模型 ID',
   'opt.button': '优化', 'opt.buttonTitle': '把草稿改写成更清晰的提示词（不会自动发送）',
@@ -135,6 +136,7 @@ const zh = {
   'opt.protocolError': '优化接口返回了无法识别的响应。',
   'opt.replaceFailed': '无法安全替换草稿，请复制结果后手动替换。',
   'opt.emptyResult': '模型没有返回可用内容，未写回。',
+  'opt.resultTooLong': '结果超过长度上限，未写回。',
   'opt.retry': '重试',
   'opt.disabledHint': '提示词优化已在设置里关闭。',
   'opt.busyHint': '请等待当前消息发送完成。',
@@ -240,8 +242,9 @@ const IDLE = {
   sessionId: null, requestDraft: '', completed: false, cancelled: false, editing: false, model: null, startedAt: 0,
 };
 
-function useStore(store) {
-  return React.useSyncExternalStore(store.subscribe, store.get, store.get);
+/** Subscribe to one primitive slice of the optimizer store (stable getSnapshot). */
+function useStoreSlice(store, selector) {
+  return React.useSyncExternalStore(store.subscribe, () => selector(store.get()), () => selector(store.get()));
 }
 
 function readPath(obj, path) {
@@ -255,22 +258,26 @@ function readPath(obj, path) {
 // ---------------------------------------------------------------------------
 
 function OptimizerButton({ useInput, inputActions, useProjection, t, store, sessionId, disabled }) {
-  const input = useInput(s => s);
+  // Narrow subscriptions: streaming deltas update the store result but must
+  // not re-render this always-mounted button on every chunk.
+  const draft = useInput(s => s?.draft ?? '');
+  const phase = useInput(s => s?.phase ?? 'plain');
+  const occurrenceCount = useInput(s => s?.occurrences?.length ?? 0);
+  const quoteCount = useInput(s => s?.quotes?.length ?? 0);
+  const hasClaim = useInput(s => Boolean(s?.claim));
   const modelSelection = typeof useProjection === 'function' ? useProjection('modelSelection') : undefined;
-  const draft = input?.draft ?? '';
-  const occurrences = input?.occurrences?.length ?? 0;
-  const phase = input?.phase ?? 'plain';
-  const busy = state => state.open && (state.status === 'preparing' || state.status === 'streaming');
-  const state = useStore(store);
-  const locked = disabled || state.disabledByConfig || !draft.trim() || phase !== 'plain' || busy(state);
+  const disabledByConfig = useStoreSlice(store, s => s.disabledByConfig);
+  const busy = useStoreSlice(store, s => s.open && (s.status === 'preparing' || s.status === 'streaming'));
+  const locked = disabled || disabledByConfig || !draft.trim() || phase !== 'plain' || busy;
   const selectedModel = modelSelection?.next ?? modelSelection?.lastUsed;
   const lockedHint = disabled ? t('opt.busyHint')
-    : state.disabledByConfig ? t('opt.disabledHint')
+    : disabledByConfig ? t('opt.disabledHint')
       : !draft.trim() ? t('opt.empty')
         : phase !== 'plain' ? t('opt.busyHint') : t('opt.buttonTitle');
   const buttonRef = React.useRef(null);
   const openPanel = () => {
     if (locked) return;
+    const state = store.get();
     const rect = buttonRef.current?.getBoundingClientRect?.();
     const anchor = rect ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, vw: window.innerWidth, vh: window.innerHeight } : null;
     let span = null;
@@ -279,16 +286,16 @@ function OptimizerButton({ useInput, inputActions, useProjection, t, store, sess
     // coordinates, not the whole draft. Build a whole-draft span with the same
     // revision so insertText() replaces the complete prompt, and only when the
     // selection/occurrence set is plain text with no chips.
-    const draftRev = input?.draftRev ?? span?.draftRev ?? null;
-    const hasAtomicNodes = (input?.occurrences?.length ?? 0) > 0 || (input?.quotes?.length ?? 0) > 0 || Boolean(input?.claim);
+    const draftRev = span?.draftRev ?? null;
+    const hasAtomicNodes = occurrenceCount > 0 || quoteCount > 0 || hasClaim;
     const wholeDraftSpan = draftRev !== null && !hasAtomicNodes
       ? { start: 0, end: draft.length, draftRev }
       : null;
     const defaultMode = state.mode || 'auto';
     store.set({
-      ...IDLE, open: true, draft, mode: defaultMode, language: state.language || 'auto',
-      instruction: state.instruction || '', anchor, span: wholeDraftSpan, draftRev: input?.draftRev ?? null,
-      refsBlocked: occurrences > 0 || (input?.quotes?.length ?? 0) > 0 || Boolean(input?.claim), sessionId, requestDraft: draft,
+      ...IDLE, open: true, draft, disabledByConfig: state.disabledByConfig, mode: defaultMode, language: state.language || 'auto',
+      instruction: state.instruction || '', anchor, span: wholeDraftSpan, draftRev: span?.draftRev ?? null,
+      refsBlocked: occurrenceCount > 0 || quoteCount > 0 || hasClaim, sessionId, requestDraft: draft,
       model: selectedModel && typeof selectedModel.provider === 'string' && typeof selectedModel.model === 'string'
         ? { provider: selectedModel.provider, model: selectedModel.model } : null,
     });
@@ -324,25 +331,44 @@ function fallbackCopy(text) {
 }
 
 function OptimizerPanel({ t, store, useInput, inputActions, sessionId }) {
-  const state = useStore(store);
-  const input = useInput(s => s);
-  const controllerRef = React.useRef(null);
+  const state = useStoreSlice(store, s => s.open ? s : IDLE);
+  // Only the pieces of composer state the panel actually depends on. A draft
+  // edit re-renders the panel; unrelated input updates do not.
+  const currentDraft = useInput(s => s?.draft ?? '');
+  const currentDraftRev = useInput(s => s?.draftRev ?? null);
+  const inputPhase = useInput(s => s?.phase ?? 'plain');
+  const inputOccurrenceCount = useInput(s => s?.occurrences?.length ?? 0);
+  const inputQuoteCount = useInput(s => s?.quotes?.length ?? 0);
+  const inputHasClaim = useInput(s => Boolean(s?.claim));
+  const activeRun = React.useRef(null);
   const requestSeq = React.useRef(0);
+  const copyTimerRef = React.useRef(null);
   const [copied, setCopied] = React.useState(false);
   const [copyFailed, setCopyFailed] = React.useState(false);
 
-  // Auto-cancel when the panel closes or the component unmounts.
-  React.useEffect(() => () => { requestSeq.current += 1; controllerRef.current?.abort?.(); }, []);
+  const invalidate = () => {
+    const run = activeRun.current;
+    activeRun.current = null;
+    requestSeq.current += 1;
+    run?.controller.abort();
+    run?.cleanup(true);
+    if (copyTimerRef.current !== null) { clearTimeout(copyTimerRef.current); copyTimerRef.current = null; }
+    return run;
+  };
+
+  React.useLayoutEffect(() => () => {
+    const ownsPanel = store.get().open && store.get().sessionId === sessionId;
+    invalidate();
+    if (ownsPanel) store.set(s => ({ ...IDLE, disabledByConfig: s.disabledByConfig, mode: s.mode, language: s.language, undo: s.undo, applied: s.applied }));
+  }, [sessionId, store]);
 
   // A different session owns a different draft. Cancel any in-flight request
   // and close the panel instead of showing or writing back another session's
   // result into this composer.
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (state.open && state.sessionId !== null && sessionId !== state.sessionId) {
-      requestSeq.current += 1;
-      controllerRef.current?.abort?.();
-      controllerRef.current = null;
-      store.set(s => ({ ...IDLE, mode: s.mode, language: s.language, undo: s.undo, applied: s.applied }));
+      invalidate();
+      store.set(s => ({ ...IDLE, disabledByConfig: s.disabledByConfig, mode: s.mode, language: s.language, undo: s.undo, applied: s.applied }));
     }
   }, [sessionId, state.open, state.sessionId, store]);
 
@@ -351,24 +377,23 @@ function OptimizerPanel({ t, store, useInput, inputActions, sessionId }) {
   const done = state.status === 'done';
   const errored = state.status === 'error';
   const resultValid = done && !state.fidelityBlocked && state.result.trim().length > 0;
-  const hasRefs = (input?.occurrences?.length ?? 0) > 0;
+  const hasRefs = inputOccurrenceCount > 0;
   // Quotes and a leading command chip also live as atomic nodes in the editor:
   // detect-coordinate spans do not match clipboard draft offsets for them, so
   // a whole-draft insertText replacement would corrupt the draft. Treat them
   // like references (copy only).
-  const hasAtomicDraftNodes = (input?.quotes?.length ?? 0) > 0 || Boolean(input?.claim);
+  const hasAtomicDraftNodes = inputQuoteCount > 0 || inputHasClaim;
   const refsBlocked = hasRefs || state.refsBlocked || hasAtomicDraftNodes;
-  const currentDraft = input?.draft ?? '';
-  const draftChanged = state.draftRev !== null && (input?.draftRev !== state.draftRev || currentDraft !== state.draft);
+  const draftChanged = state.draftRev !== null && (currentDraftRev !== state.draftRev || currentDraft !== state.draft);
   const sameSession = state.sessionId === null || sessionId === state.sessionId;
-  const canReplace = resultValid && !refsBlocked && !draftChanged && input?.phase === 'plain' && sameSession && state.span !== null;
-  const canOverwrite = resultValid && !refsBlocked && (draftChanged || state.conflict) && input?.phase === 'plain' && sameSession;
+  const canReplace = resultValid && !refsBlocked && !draftChanged && inputPhase === 'plain' && sameSession && state.span !== null;
+  const canOverwrite = resultValid && !refsBlocked && (draftChanged || state.conflict) && inputPhase === 'plain' && sameSession;
 
   const close = (keepMode = true, keepUndo = false) => {
-    requestSeq.current += 1;
-    controllerRef.current?.abort?.();
-    controllerRef.current = null;
-    store.set(s => ({ ...IDLE, mode: s.mode, language: s.language, instruction: keepMode ? s.instruction : '',
+    invalidate();
+    setCopied(false);
+    setCopyFailed(false);
+    store.set(s => ({ ...IDLE, disabledByConfig: s.disabledByConfig, mode: s.mode, language: s.language, instruction: keepMode ? s.instruction : '',
       undo: keepUndo ? s.undo : null, applied: keepUndo ? s.applied : false }));
   };
 
@@ -379,29 +404,36 @@ function OptimizerPanel({ t, store, useInput, inputActions, sessionId }) {
   };
 
   const stopRun = () => {
-    if (!(state.status === 'preparing' || state.status === 'streaming')) return;
-    // Invalidate any in-flight reader before aborting so late deltas cannot
-    // overwrite the stopped state, then show the stopped state immediately
-    // instead of waiting for the transport to settle.
-    requestSeq.current += 1;
-    controllerRef.current?.abort?.();
-    controllerRef.current = null;
-    store.set({ status: 'error', error: t('opt.cancelled'), cancelled: true, completed: false, elapsedMs: Math.round(performance.now() - (state.startedAt ?? performance.now())) });
+    if (!activeRun.current) return;
+    const stopped = invalidate();
+    store.set({ status: 'error', error: t('opt.cancelled'), result: stopped.text, cancelled: true, completed: false, elapsedMs: Math.round(performance.now() - state.startedAt) });
   };
 
   const run = async () => {
-    if (!state.draft.trim() || running) return;
+    if (!state.draft.trim() || activeRun.current || !sameSession || !store.get().open) return;
     if (state.mode === 'iterate' && !state.instruction.trim()) {
       store.set({ error: t('opt.instructionRequired') });
       return;
     }
     const controller = new AbortController();
-    const seq = ++requestSeq.current;
-    controllerRef.current?.abort?.();
-    controllerRef.current = controller;
+    invalidate();
+    setCopied(false);
+    setCopyFailed(false);
+    let frame = null;
+    let reader = null;
+    const job = { controller, text: '', cleanup(cancel) {
+      if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
+      if (!reader) return;
+      const handle = reader;
+      reader = null;
+      if (cancel) { try { Promise.resolve(handle.cancel()).catch(() => {}); } catch { /* already closed */ } }
+      try { handle.releaseLock(); } catch { /* already released */ }
+    } };
+    activeRun.current = job;
+    const current = () => activeRun.current === job && !controller.signal.aborted && store.get().open && store.get().sessionId === state.sessionId;
     const startedAt = performance.now();
     store.set({ undo: null, status: 'preparing', result: '', error: '', warning: '', route: '', resolvedMode: '', usage: null, elapsedMs: null, conflict: false, applied: false, fidelityBlocked: false, copyState: '', completed: false, cancelled: false, editing: false, startedAt });
-    const started = performance.now();
+    let reachedEof = false;
     try {
       const response = await fetch(OPTIMIZE_ROUTE, {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -412,17 +444,17 @@ function OptimizerPanel({ t, store, useInput, inputActions, sessionId }) {
         }),
         signal: controller.signal,
       });
-      if (seq !== requestSeq.current) return;
+      if (!current()) { try { Promise.resolve(response.body?.cancel()).catch(() => {}); } catch { /* late response */ } return; }
       if (!response.ok) {
         let message = t('opt.error');
         try { const body = await response.json(); message = parseError(body); } catch { /* not JSON */ }
-        store.set({ status: 'error', error: message });
+        if (current()) store.set({ status: 'error', error: message });
         return;
       }
       const contentType = response.headers.get('content-type') ?? '';
       if (contentType.includes('application/json')) {
         const body = await response.json().catch(() => null);
-        store.set({ status: 'error', error: parseError(body) });
+        if (current()) store.set({ status: 'error', error: parseError(body) });
         return;
       }
       if (!response.body || typeof response.body.getReader !== 'function') {
@@ -430,18 +462,23 @@ function OptimizerPanel({ t, store, useInput, inputActions, sessionId }) {
         return;
       }
       store.set({ status: 'streaming' });
-      const reader = response.body.getReader();
+      reader = response.body.getReader();
       const decoder = new TextDecoder();
-      let text = '';
       let failure = '';
       let doneEvent = null;
       let usage = null;
       let protocolError = false;
       const parser = createNdjsonParser(event => {
+        if (!current() || failure || protocolError) return;
+        if (doneEvent !== null) { protocolError = true; return; }
         if (event.type === 'meta') store.set({ route: event.route ?? '', resolvedMode: event.mode ?? '' });
-        else if (event.type === 'delta' && typeof event.text === 'string' && doneEvent === null && !failure) {
-          text += event.text;
-          store.set({ result: text });
+        else if (event.type === 'delta' && typeof event.text === 'string' && event.text.length) {
+          if (job.text.length + event.text.length > OPTIMIZE_LIMITS.maxResultChars) { failure = t('opt.resultTooLong'); return; }
+          job.text += event.text;
+          if (frame === null) frame = requestAnimationFrame(() => {
+            frame = null;
+            if (current()) store.set({ result: job.text });
+          });
         }
         else if (event.type === 'usage') { usage = event.usage ?? null; store.set({ usage }); }
         else if (event.type === 'done') { if (!failure) doneEvent = event; }
@@ -455,15 +492,16 @@ function OptimizerPanel({ t, store, useInput, inputActions, sessionId }) {
       });
       for (;;) {
         const { value, done: finished } = await reader.read();
-        if (finished) break;
-        if (seq !== requestSeq.current) return;
+        if (!current()) return;
+        if (finished) { reachedEof = true; break; }
         parser.push(decoder.decode(value, { stream: true }));
+        if (failure || protocolError) break;
       }
-      parser.push(decoder.decode());
-      parser.end();
-      if (seq !== requestSeq.current) return;
-      const elapsedMs = doneEvent?.elapsedMs ?? Math.round(performance.now() - started);
-      if (failure) { store.set({ status: 'error', error: failure, elapsedMs }); return; }
+      if (reachedEof && current()) { parser.push(decoder.decode()); parser.end(); }
+      if (!current()) return;
+      const text = job.text;
+      const elapsedMs = doneEvent?.elapsedMs ?? Math.round(performance.now() - startedAt);
+      if (failure) { store.set({ status: 'error', error: failure, result: text, elapsedMs }); return; }
       if (protocolError) { store.set({ status: 'error', error: t('opt.protocolError'), result: text, elapsedMs }); return; }
       if (doneEvent === null) {
         // The response ended without a done event: keep any partial text for
@@ -483,16 +521,12 @@ function OptimizerPanel({ t, store, useInput, inputActions, sessionId }) {
         ...(verdict.ok ? {} : { fidelityBlocked: true, warning: verdict.message || t('opt.fidelityBlocked') }),
       });
     } catch (error) {
-      if (seq !== requestSeq.current) return;
-      if (error?.name === 'AbortError') {
-        // Cancellation by the user is an explicit stopped state, not an idle
-        // panel. Partial output remains copyable and cannot be written back.
-        store.set({ status: 'error', error: t('opt.cancelled'), cancelled: true, completed: false, elapsedMs: Math.round(performance.now() - started) });
-      } else {
-        store.set({ status: 'error', error: t('opt.errorNetwork'), completed: false, elapsedMs: Math.round(performance.now() - started) });
-      }
+      if (!current()) return;
+      const cancelled = error?.name === 'AbortError';
+      store.set({ status: 'error', error: t(cancelled ? 'opt.cancelled' : 'opt.errorNetwork'), result: job.text, cancelled, completed: false, elapsedMs: Math.round(performance.now() - startedAt) });
     } finally {
-      if (controllerRef.current === controller) controllerRef.current = null;
+      if (activeRun.current === job) activeRun.current = null;
+      job.cleanup(!reachedEof);
     }
   };
 
@@ -530,10 +564,17 @@ function OptimizerPanel({ t, store, useInput, inputActions, sessionId }) {
 
   const doCopy = async () => {
     const text = state.editing ? state.result : (state.result ?? '');
+    const seq = ++requestSeq.current;
     const ok = await copyText(text);
+    if (seq !== requestSeq.current || !store.get().open) return;
     setCopied(ok);
     setCopyFailed(!ok);
-    setTimeout(() => { setCopied(false); setCopyFailed(false); }, 1600);
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopied(false);
+      setCopyFailed(false);
+    }, 1600);
   };
 
   const anchorStyle = (() => {
@@ -619,9 +660,9 @@ function OptimizerPanel({ t, store, useInput, inputActions, sessionId }) {
 // Persistent undo affordance after a replacement: lives in the composer dock so
 // it survives the panel closing, and disappears once the draft moves on.
 function OptimizerDock({ t, store, useInput, inputActions, sessionId }) {
-  const state = useStore(store);
-  const input = useInput(s => s);
-  const undo = state.undo;
+  const undo = useStoreSlice(store, s => s.undo);
+  const inputDraft = useInput(s => s?.draft ?? '');
+  const inputPhase = useInput(s => s?.phase ?? 'plain');
   // Expire the undo entry after the window even if nothing else re-renders.
   React.useEffect(() => {
     if (!undo) return undefined;
@@ -633,14 +674,16 @@ function OptimizerDock({ t, store, useInput, inputActions, sessionId }) {
   // An undo entry belongs to the session whose draft was replaced. Never offer
   // it in another session even when both drafts happen to contain the same text.
   if (undo.sessionId !== undefined && sessionId !== undefined && undo.sessionId !== sessionId) return null;
-  if (input?.draft !== undo.after) return null;
+  if (inputDraft !== undo.after) return null;
+  const canRestore = inputPhase === 'plain';
   const restore = () => {
-    try { if (input?.phase === 'plain') inputActions.setDraft(undo.before); } catch { /* ignore */ }
+    if (!canRestore) return;
+    try { inputActions.setDraft(undo.before); } catch { /* ignore */ }
     store.set({ undo: null, applied: false });
   };
   return React.createElement('span', { className: 'dii-dock-wrap', 'data-dii-undo': 'true' },
     React.createElement('span', { className: 'dii-ok' }, t('opt.applied')),
-    React.createElement('button', { type: 'button', className: 'dii-btn', onClick: restore }, `↩ ${t('opt.undo')}`),
+    React.createElement('button', { type: 'button', className: 'dii-btn', disabled: !canRestore, title: canRestore ? undefined : t('opt.busyHint'), onClick: restore }, `↩ ${t('opt.undo')}`),
   );
 }
 
@@ -654,6 +697,7 @@ function SettingsSection({ hooks, t, saveSettings: saveSettingsProp }) {
   const [state, setState] = React.useState(null);
   const [formMeta, setFormMeta] = React.useState({ status: 'loading', writable: false, revision: null });
   const [models, setModels] = React.useState({ loading: true, groups: [], failed: false });
+  const [modelsReload, setModelsReload] = React.useState(0);
   React.useEffect(() => {
     if (!hooks?.hostState) return;
     const read = () => {
@@ -667,12 +711,13 @@ function SettingsSection({ hooks, t, saveSettings: saveSettingsProp }) {
   }, [hooks?.hostState]);
   React.useEffect(() => {
     let alive = true;
+    if (modelsReload > 0) setModels(m => ({ ...m, loading: true, failed: false }));
     fetch(MODELS_ROUTE, { credentials: 'same-origin', cache: 'no-store' })
       .then(r => r.ok ? r.json() : null)
       .then(body => { if (alive) setModels({ loading: false, groups: normalizeModelCatalog(body)?.groups ?? [], failed: !body }); })
       .catch(() => { if (alive) setModels({ loading: false, groups: [], failed: true }); });
     return () => { alive = false; };
-  }, []);
+  }, [modelsReload]);
   const initial = normalizeHostState(state) ?? { enabled: true, provider: '', model: '', optimizeEnabled: true, optimizeProvider: '', optimizeModel: '', optimizeLanguage: 'auto' };
   const [enabled, setEnabled] = React.useState(initial.enabled);
   const [provider, setProvider] = React.useState(initial.provider);
@@ -736,6 +781,10 @@ function SettingsSection({ hooks, t, saveSettings: saveSettingsProp }) {
     if (models.failed || models.groups.length === 0) {
       return React.createElement(React.Fragment, null,
         React.createElement('span', { className: 'dii-hint' }, t('settings.modelsUnavailable')),
+        models.failed && React.createElement('button', {
+          type: 'button', className: 'dii-btn', 'data-dii-retry': 'true',
+          onClick: () => setModelsReload(n => n + 1),
+        }, t('settings.retryModels')),
         React.createElement('div', { className: 'dii-grid2' },
           React.createElement('label', { className: 'dii-field' }, React.createElement('span', null, t('settings.manualProvider')),
             React.createElement('input', { type: 'text', value: p, disabled: formMeta.status === 'loading' || (formMeta.status === 'ready' && !formMeta.writable), onChange: e => { setP(e.target.value); markDirty(); } })),

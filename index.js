@@ -13,6 +13,7 @@
  *     user's draft only when the user clicks the button, never send a message,
  *     and never store the draft or result.
  */
+import { once } from 'node:events';
 import z from '@deepseek-ai/schemastery';
 import { z as zod } from 'zod';
 import {
@@ -137,35 +138,99 @@ export function buildBriefInput(message) {
   return JSON.stringify({ request: originalText(message), ...(attachments ? { attachments } : {}) });
 }
 
-/** Minimal accumulator over the host's StreamChunk protocol. Only text is accepted as an answer. */
-export function collectResponse(chunks) {
+function waitWithAbort(signal, start) {
+  signal?.throwIfAborted();
+  if (!signal) return start();
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    const settle = callback => value => {
+      signal.removeEventListener('abort', abort);
+      callback(value);
+    };
+    try { Promise.resolve(start()).then(settle(resolve), settle(reject)); }
+    catch (error) { settle(reject)(error); }
+  });
+}
+
+function closeIterator(iterator) {
+  try { Promise.resolve(iterator?.return?.()).catch(() => {}); } catch { /* best effort */ }
+}
+
+function openIterator(stream) {
+  return stream[Symbol.asyncIterator]?.() ?? stream[Symbol.iterator]();
+}
+
+function createDeadline(timeoutMs, timeoutReason) {
+  const controller = new AbortController();
+  const expires = performance.now() + timeoutMs;
+  const expire = () => controller.abort(timeoutReason);
+  const timer = setTimeout(expire, timeoutMs);
+  timer.unref?.();
+  return {
+    signal: controller.signal,
+    abort: reason => controller.abort(reason),
+    check() {
+      if (performance.now() >= expires) expire();
+      controller.signal.throwIfAborted();
+    },
+    dispose: () => clearTimeout(timer),
+  };
+}
+
+/** Retain only bounded text and finish metadata, not usage or reasoning chunks. */
+function briefAccumulator() {
   let finish = null;
   let toolUsed = false;
   let nonText = false;
-  const texts = new Map();
-  const deltas = new Map();
-  for (const chunk of chunks) {
+  let size = 0;
+  const blocks = new Map();
+  function push(chunk) {
     if (chunk?.type === 'block-start' && chunk.blockType && chunk.blockType !== 'text' && chunk.blockType !== 'reasoning') nonText = true;
-    else if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') deltas.set(chunk.index, (deltas.get(chunk.index) ?? '') + chunk.text);
+    else if (chunk?.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text.length) {
+      const previous = blocks.get(chunk.index);
+      if (!previous?.final) {
+        size += chunk.text.length;
+        if (size > LIMITS.maxOutputChars) return false;
+        blocks.set(chunk.index, { text: (previous?.text ?? '') + chunk.text, final: false });
+      }
+    }
     else if (chunk?.type === 'block-end') {
       const block = chunk.block;
-      if (block?.type === 'text') texts.set(chunk.index, block.text);
+      if (block?.type === 'text') {
+        const text = typeof block.text === 'string' ? block.text : '';
+        const previous = blocks.get(chunk.index);
+        size += text.length - (previous?.text.length ?? 0);
+        if (size > LIMITS.maxOutputChars) return false;
+        if (text || previous) blocks.set(chunk.index, { text, final: true });
+      }
       else if (block?.type !== 'reasoning') nonText = true;
     } else if (chunk?.type === 'tool-call-delta') toolUsed = true;
     else if (chunk?.type === 'finish') finish = chunk.reason ?? null;
+    return true;
   }
-  if (finish === null) return { kind: 'fallback', reason: 'The interpretation model ended without a finish status.' };
-  if (finish.kind === 'max-tokens') return { kind: 'fallback', reason: 'Interpretation was cut off by the output limit.' };
-  if (finish.kind === 'tool-calls' || toolUsed) return { kind: 'fallback', reason: 'The model tried to use tools instead of returning a brief.' };
-  if (finish.kind !== 'stop') {
-    const code = finish.failure?.code ? ` (${String(finish.failure.code).slice(0, 48)})` : '';
-    return { kind: 'fallback', reason: `The interpretation model failed${code}.` };
+  function result() {
+    if (finish === null) return { kind: 'fallback', reason: 'The interpretation model ended without a finish status.' };
+    if (finish.kind === 'max-tokens') return { kind: 'fallback', reason: 'Interpretation was cut off by the output limit.' };
+    if (finish.kind === 'tool-calls' || toolUsed) return { kind: 'fallback', reason: 'The model tried to use tools instead of returning a brief.' };
+    if (finish.kind !== 'stop') {
+      const code = finish.failure?.code ? ` (${String(finish.failure.code).slice(0, 48)})` : '';
+      return { kind: 'fallback', reason: `The interpretation model failed${code}.` };
+    }
+    if (nonText) return { kind: 'fallback', reason: 'The model returned non-text content.' };
+    const raw = [...blocks].sort(([a], [b]) => a - b).map(([, block]) => block.text).join('');
+    const parsed = parseModelOutput(raw);
+    return parsed.ok ? { kind: 'ok', brief: parsed.brief } : { kind: 'fallback', reason: parsed.error };
   }
-  if (nonText) return { kind: 'fallback', reason: 'The model returned non-text content.' };
-  const indexes = new Set([...texts.keys(), ...deltas.keys()]);
-  const raw = [...indexes].sort((a, b) => a - b).map(index => texts.has(index) ? texts.get(index) : deltas.get(index)).join('');
-  const parsed = parseModelOutput(raw);
-  return parsed.ok ? { kind: 'ok', brief: parsed.brief } : { kind: 'fallback', reason: parsed.error };
+  return { push, result };
+}
+
+const briefTooLong = () => ({ kind: 'fallback', reason: `Model output exceeds ${LIMITS.maxOutputChars} characters.` });
+
+export function collectResponse(chunks) {
+  const response = briefAccumulator();
+  for (const chunk of chunks) if (!response.push(chunk)) return briefTooLong();
+  return response.result();
 }
 
 function failureReason(error) {
@@ -193,10 +258,8 @@ export async function interpretMessage({ agent, message, selection, config, llm,
       : { kind: 'fallback', reason: 'Interpretation provider and model must be set together or both left blank.' };
   }
   const route = `${selection.provider}/${selection.model}`;
-  const deadline = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; deadline.abort(new Error('Interpretation timed out.')); }, timeoutMs);
-  timer.unref?.();
+  const timeoutReason = new Error('Interpretation timed out.');
+  const deadline = createDeadline(timeoutMs, timeoutReason);
   const forwardAbort = () => deadline.abort(signal.reason);
   signal?.addEventListener('abort', forwardAbort, { once: true });
   if (signal?.aborted) deadline.abort(signal.reason);
@@ -205,27 +268,34 @@ export async function interpretMessage({ agent, message, selection, config, llm,
     messages: [{ role: 'user', content: [{ type: 'text', text: buildBriefInput(message) }] }],
     system: buildSystemPrompt(), maxTokens: config.maxOutputTokens, signal: deadline.signal, sessionId: agent.id,
   };
+  let iterator;
   try {
     const prepared = streamFactory === undefined
-      ? await llm.prepareCall({ provider: selection.provider, model: selection.model, maxTokens: config.maxOutputTokens }, deadline.signal)
+      ? await waitWithAbort(deadline.signal, () => llm.prepareCall({ provider: selection.provider, model: selection.model, maxTokens: config.maxOutputTokens }, deadline.signal))
       : undefined;
-    deadline.signal.throwIfAborted();
+    deadline.check();
     const stream = streamFactory !== undefined ? streamFactory(options) : prepared.stream({ ...prepared.config, ...options });
-    const chunks = [];
-    for await (const chunk of stream) {
-      deadline.signal.throwIfAborted();
-      chunks.push(chunk);
+    iterator = openIterator(stream);
+    const response = briefAccumulator();
+    for (;;) {
+      deadline.check();
+      const { done, value } = await waitWithAbort(deadline.signal, () => iterator.next());
+      deadline.check();
+      if (done) { iterator = undefined; break; }
+      if (!response.push(value)) {
+        deadline.abort(new Error('Interpretation output exceeded its limit.'));
+        return { ...briefTooLong(), route };
+      }
     }
-    deadline.signal.throwIfAborted();
-    if (timedOut) return { kind: 'fallback', route, reason: 'Interpretation timed out.' };
-    return { ...collectResponse(chunks), route };
+    return { ...response.result(), route };
   } catch (error) {
-    if (timedOut) return { kind: 'fallback', route, reason: 'Interpretation timed out.' };
-    if (signal?.aborted) throw error;
+    if (signal?.aborted) throw signal.reason;
+    if (deadline.signal.reason === timeoutReason) return { kind: 'fallback', route, reason: timeoutReason.message };
     return { kind: 'fallback', route, reason: failureReason(error) };
   } finally {
-    clearTimeout(timer);
+    deadline.dispose();
     signal?.removeEventListener('abort', forwardAbort);
+    closeIterator(iterator);
   }
 }
 
@@ -330,6 +400,7 @@ const OPTIMIZE_ERRORS = {
   ABORTED: '已取消。',
   TIMEOUT: '模型响应超时，未写回。',
   MODEL_ERROR: '模型调用失败。',
+  RESULT_TOO_LONG: '结果超过上限，已中止，未写回。',
 };
 
 /** Normalize a provider/model pair from config or a request. */
@@ -350,7 +421,7 @@ function pairOf(provider, model) {
  * A half-configured optimizer pair is an error, never silently ignored.
  * `listProviders`/`listModels` are injected so tests can use fakes.
  */
-export async function resolveOptimizeRoute({ config, request, sessionSelection, defaultSelection, llm }) {
+export async function resolveOptimizeRoute({ config, request, sessionSelection, defaultSelection, llm, listCatalog, signal }) {
   if (config?.optimizeProvider || config?.optimizeModel) {
     const configured = pairOf(config.optimizeProvider, config.optimizeModel);
     if (configured.kind === 'invalid-route') return { kind: 'invalid-route' };
@@ -364,19 +435,48 @@ export async function resolveOptimizeRoute({ config, request, sessionSelection, 
   if (session.kind === 'ok') return session;
   const fallback = pairOf(defaultSelection?.provider, defaultSelection?.model);
   if (fallback.kind === 'ok') return fallback;
-  if (!llm) return { kind: 'no-model' };
-  let providers = [];
-  try { providers = typeof llm.listProviders === 'function' ? await llm.listProviders() ?? [] : []; } catch { providers = []; }
-  for (const provider of providers) {
-    const id = typeof provider === 'string' ? provider : provider?.id;
-    if (!id) continue;
-    try {
-      const models = typeof llm.listModels === 'function' ? await llm.listModels(id) ?? [] : [];
-      const first = Array.isArray(models) ? models[0] : undefined;
-      if (first?.id) return { kind: 'ok', provider: id, model: first.id };
-    } catch { /* one provider failing to list must not hide the others */ }
+  if (!llm && typeof listCatalog !== 'function') return { kind: 'no-model' };
+  const catalog = listCatalog ?? defaultCatalogLister(llm);
+  const groups = await waitWithAbort(signal, () => catalog({ signal }));
+  signal?.throwIfAborted();
+  for (const group of groups) {
+    const first = Array.isArray(group?.models) ? group.models.find(model => typeof model?.id === 'string') : undefined;
+    if (first?.id) return { kind: 'ok', provider: group.provider, model: first.id };
   }
   return { kind: 'no-model' };
+}
+
+/**
+ * List models in provider order, overlapping provider requests. A failed
+ * provider is skipped; an aborted caller does not update the cache.
+ */
+export function defaultCatalogLister(llm, { now = Date.now, ttlMs = OPTIMIZE_LIMITS.catalogCacheTtlMs, cache = new Map() } = {}) {
+  return async function listCatalog({ refresh = false, signal } = {}) {
+    signal?.throwIfAborted();
+    const cached = cache.get('catalog');
+    if (!refresh && cached && now() - cached.at < ttlMs) return cached.groups;
+    let providers = [];
+    try { providers = typeof llm?.listProviders === 'function' ? await waitWithAbort(signal, () => llm.listProviders()) ?? [] : []; } catch { providers = []; }
+    signal?.throwIfAborted();
+    const groups = await waitWithAbort(signal, () => Promise.all(providers.map(async provider => {
+      signal?.throwIfAborted();
+      const id = typeof provider === 'string' ? provider : provider?.id;
+      if (!id) return null;
+      try {
+        const models = typeof llm?.listModels === 'function' ? await llm.listModels(id) ?? [] : [];
+        return {
+          provider: id, name: typeof provider?.name === 'string' ? provider.name : id,
+          models: (Array.isArray(models) ? models : []).filter(m => typeof m?.id === 'string').map(m => ({ id: m.id, name: typeof m.name === 'string' ? m.name : m.id })),
+        };
+      } catch { return null; }
+    })));
+    signal?.throwIfAborted();
+    const result = groups.filter(Boolean);
+    // Cache only a non-empty catalog: a transient all-providers failure should
+    // be retryable from the settings page instead of sticking for the TTL.
+    if (result.length > 0) cache.set('catalog', { at: now(), groups: result });
+    return result;
+  };
 }
 
 function jsonHeaders(extra = {}) {
@@ -391,13 +491,27 @@ function sendJson(res, status, body) {
 
 /** Read a bounded JSON body from a node:http request. */
 export async function readJsonBody(req, maxBytes = OPTIMIZE_LIMITS.maxRequestBytes) {
+  const tooLarge = { ok: false, status: 413, code: 'BODY_TOO_LONG', message: '请求体过大。' };
+  // Reject on the declared size before buffering anything, and drain the body
+  // so the client can still read the 413 response on a reused connection.
+  const declared = Number(req.headers?.['content-length']);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    try { req.resume?.(); } catch { /* ignore */ }
+    return tooLarge;
+  }
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > maxBytes) return { ok: false, status: 413, code: 'BODY_TOO_LONG', message: '请求体过大。' };
+    if (size > maxBytes) {
+      // Keep draining (discarding) so the connection stays well-formed for the
+      // 413 response; stop as soon as the body ends.
+      chunks.length = 0;
+      continue;
+    }
     chunks.push(chunk);
   }
+  if (size > maxBytes) return tooLarge;
   const raw = Buffer.concat(chunks).toString('utf8');
   if (!raw.trim()) return { ok: false, status: 400, code: 'BAD_JSON', message: '请求体为空。' };
   try {
@@ -413,26 +527,14 @@ export async function readJsonBody(req, maxBytes = OPTIMIZE_LIMITS.maxRequestByt
  * Build the GET /models handler. Failures from one provider are skipped so a
  * single unavailable provider never empties the whole picker.
  */
-export function createModelsHandler({ llm, defaultSelection, getConfig } = {}) {
+export function createModelsHandler({ llm, defaultSelection, getConfig, listCatalog } = {}) {
+  const catalog = typeof listCatalog === 'function' ? listCatalog : defaultCatalogLister(llm);
   return async function modelsHandler(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       sendJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: '只支持 GET。' } });
       return;
     }
-    const groups = [];
-    let providers = [];
-    try { providers = typeof llm?.listProviders === 'function' ? await llm.listProviders() ?? [] : []; } catch { providers = []; }
-    for (const provider of providers) {
-      const id = typeof provider === 'string' ? provider : provider?.id;
-      if (!id) continue;
-      try {
-        const models = typeof llm?.listModels === 'function' ? await llm.listModels(id) ?? [] : [];
-        groups.push({
-          provider: id, name: typeof provider?.name === 'string' ? provider.name : id,
-          models: (Array.isArray(models) ? models : []).filter(m => typeof m?.id === 'string').map(m => ({ id: m.id, name: typeof m.name === 'string' ? m.name : m.id })),
-        });
-      } catch { /* skip this provider */ }
-    }
+    const groups = await catalog();
     let current = null;
     try {
       const cur = typeof defaultSelection === 'function' ? defaultSelection() : defaultSelection;
@@ -456,7 +558,8 @@ export function createModelsHandler({ llm, defaultSelection, getConfig } = {}) {
  * Validation failures answer plain JSON with the proper status (400/405/413),
  * before any streaming headers are written.
  */
-export function createOptimizeHandler({ llm, getConfig, getDefaultSelection, timeoutMs = OPTIMIZE_LIMITS.timeoutMs, minTimeoutMs = OPTIMIZE_LIMITS.minTimeoutMs } = {}) {
+export function createOptimizeHandler({ llm, getConfig, getDefaultSelection, listCatalog, timeoutMs = OPTIMIZE_LIMITS.timeoutMs, minTimeoutMs = OPTIMIZE_LIMITS.minTimeoutMs } = {}) {
+  const catalog = typeof listCatalog === 'function' ? listCatalog : defaultCatalogLister(llm);
   return async function optimizeHandler(req, res) {
     if (req.method !== 'POST') { sendJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: '只支持 POST。' } }); return; }
     const contentType = String(req.headers?.['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
@@ -469,77 +572,103 @@ export function createOptimizeHandler({ llm, getConfig, getDefaultSelection, tim
     if (!normalized.ok) { sendJson(res, 400, { ok: false, error: normalized.error }); return; }
     const request = normalized.request;
     if (cfg.optimizeLanguage && request.language === 'auto' && cfg.optimizeLanguage !== 'auto') request.language = cfg.optimizeLanguage;
-    const route = await resolveOptimizeRoute({
-      config: cfg, request, sessionSelection: body.body.sessionSelection,
-      defaultSelection: typeof getDefaultSelection === 'function' ? getDefaultSelection() : undefined, llm,
+    const startedAt = performance.now();
+    const timeout = new Error('Optimizer deadline exceeded.');
+    const disconnected = new Error('Optimizer client disconnected.');
+    const oversized = new Error('Optimizer output exceeded its limit.');
+    const deadline = createDeadline(Math.max(minTimeoutMs, Number(timeoutMs) || OPTIMIZE_LIMITS.timeoutMs), timeout);
+    const { signal } = deadline;
+    const writable = () => !res.destroyed && !res.writableEnded;
+    const onClose = () => deadline.abort(disconnected);
+    res.once('close', onClose);
+    if (!writable() || req.aborted) onClose();
+    const line = event => JSON.stringify(event) + '\n';
+    const startStream = () => res.writeHead(200, {
+      'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no',
     });
-    if (route.kind !== 'ok') {
-      sendJson(res, route.kind === 'no-model' ? 409 : 400, { ok: false, error: { code: route.kind === 'no-model' ? 'NO_MODEL' : 'INVALID_ROUTE', message: route.kind === 'no-model' ? OPTIMIZE_ERRORS.NO_MODEL : OPTIMIZE_ERRORS.INVALID_ROUTE } });
-      return;
-    }
-    const messages = buildOptimizeMessages(request, request.resolvedMode);
-    const controller = new AbortController();
-    let finished = false;
-    const onClose = () => { if (!finished) controller.abort(); };
-    res.on('close', onClose);
-    res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
-    const send = event => {
-      if (res.writableEnded || res.destroyed) return false;
-      try { res.write(JSON.stringify(event) + '\n'); return true; } catch { return false; }
+    const send = async event => {
+      deadline.check();
+      if (!writable()) { onClose(); signal.throwIfAborted(); }
+      if (!res.write(line(event))) await once(res, 'drain', { signal });
+      deadline.check();
     };
-    send({ type: 'meta', route: `${route.provider}/${route.model}`, mode: request.resolvedMode });
-    const startedAt = Date.now();
-    let raw = '';
-    let usage = null;
-    let finish = null;
-    let failure = null;
-    const timer = setTimeout(() => controller.abort(new Error('timeout')), Math.max(minTimeoutMs, Number(timeoutMs) || OPTIMIZE_LIMITS.timeoutMs));
-    timer.unref?.();
+    let meta;
+    let iterator;
     try {
+      deadline.check();
+      const route = await resolveOptimizeRoute({
+        config: cfg, request, sessionSelection: body.body.sessionSelection,
+        defaultSelection: getDefaultSelection?.(), llm, listCatalog: catalog, signal,
+      });
+      deadline.check();
+      if (route.kind !== 'ok') {
+        const code = route.kind === 'no-model' ? 'NO_MODEL' : 'INVALID_ROUTE';
+        sendJson(res, code === 'NO_MODEL' ? 409 : 400, { ok: false, error: { code, message: OPTIMIZE_ERRORS[code] } });
+        return;
+      }
+      meta = { type: 'meta', route: `${route.provider}/${route.model}`, mode: request.resolvedMode };
+      const messages = buildOptimizeMessages(request, request.resolvedMode);
       const requestOptions = {
         provider: route.provider, model: route.model,
         system: messages[0].content[0].text,
         messages: [{ role: 'user', content: [{ type: 'text', text: messages[1].content[0].text }] }],
         maxTokens: OPTIMIZE_LIMITS.maxOutputTokens,
-        signal: controller.signal,
+        signal,
       };
-      // Resolve the adapter generation and call defaults once, then dispatch
-      // the prepared handle with the same controls. If preparation fails, the
-      // failure is reported as a MODEL_ERROR instead of leaving an empty 200.
-      const prepared = typeof llm.prepareCall === 'function'
-        ? await llm.prepareCall({ provider: route.provider, model: route.model, maxTokens: OPTIMIZE_LIMITS.maxOutputTokens }, controller.signal)
+      const prepared = typeof llm?.prepareCall === 'function'
+        ? await waitWithAbort(signal, () => llm.prepareCall({ provider: route.provider, model: route.model, maxTokens: OPTIMIZE_LIMITS.maxOutputTokens }, signal))
         : undefined;
+      deadline.check();
+      startStream();
+      await send(meta);
+      deadline.check();
       const stream = prepared ? prepared.stream({ ...requestOptions, ...prepared.config }) : llm.stream(requestOptions);
-      for await (const chunk of stream) {
-        if (controller.signal.aborted) break;
+      iterator = openIterator(stream);
+      let streamChars = 0;
+      let usage = null;
+      let finish = null;
+      for (;;) {
+        deadline.check();
+        const { done, value: chunk } = await waitWithAbort(signal, () => iterator.next());
+        deadline.check();
+        if (done) { iterator = undefined; break; }
         if (!chunk || typeof chunk !== 'object') continue;
-        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') { raw += chunk.text; send({ type: 'delta', text: chunk.text }); }
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text.length) {
+          streamChars += chunk.text.length;
+          if (streamChars > OPTIMIZE_LIMITS.maxResultChars) {
+            deadline.abort(oversized);
+            signal.throwIfAborted();
+          }
+          await send({ type: 'delta', text: chunk.text });
+        }
         else if (chunk.type === 'usage') { usage = normalizeUsage(chunk.usage) ?? usage; }
         else if (chunk.type === 'finish') { finish = chunk.reason ?? null; }
       }
-    } catch (error) {
-      failure = { code: controller.signal.aborted ? 'ABORTED' : 'MODEL_ERROR', message: controller.signal.aborted ? OPTIMIZE_ERRORS.ABORTED : (error?.message ? String(error.message).slice(0, 300) : OPTIMIZE_ERRORS.MODEL_ERROR) };
-    } finally {
-      clearTimeout(timer);
-      res.removeListener?.('close', onClose);
-    }
-    finished = true;
-    if (!failure) {
-      if (controller.signal.aborted) {
-        const timedOut = controller.signal.reason?.message === 'timeout';
-        failure = { code: timedOut ? 'TIMEOUT' : 'ABORTED', message: timedOut ? OPTIMIZE_ERRORS.TIMEOUT : OPTIMIZE_ERRORS.ABORTED };
-      } else {
-        const bad = classifyFinish(finish);
-        if (bad) failure = bad;
+      const failure = classifyFinish(finish);
+      if (!failure && usage) await send({ type: 'usage', usage });
+      deadline.check();
+      if (writable()) res.end(line(failure ? { type: 'error', ...failure }
+        : { type: 'done', elapsedMs: Math.round(performance.now() - startedAt) }));
+    } catch {
+      if (!writable() || signal.reason === disconnected) return;
+      const code = signal.reason === timeout ? 'TIMEOUT' : signal.reason === oversized ? 'RESULT_TOO_LONG' : 'MODEL_ERROR';
+      const error = { code, message: OPTIMIZE_ERRORS[code] };
+      if (!res.headersSent) {
+        if (code === 'TIMEOUT' || !meta) {
+          sendJson(res, code === 'TIMEOUT' ? 504 : 502, { ok: false, error });
+          return;
+        }
+        // Preserve the NDJSON contract for ordinary preparation errors.
+        startStream();
+        res.end(line(meta) + line({ type: 'error', ...error }));
+        return;
       }
+      res.end(line({ type: 'error', ...error }));
+    } finally {
+      deadline.dispose();
+      res.removeListener('close', onClose);
+      closeIterator(iterator);
     }
-    if (failure) {
-      send({ type: 'error', code: failure.code, message: failure.message });
-    } else {
-      if (usage) send({ type: 'usage', usage });
-      send({ type: 'done', elapsedMs: Date.now() - startedAt });
-    }
-    if (!res.writableEnded) res.end();
   };
 }
 
@@ -579,8 +708,10 @@ export function registerOptimizeRoutes(ctx, rawConfig) {
       else if (!res.writableEnded) res.end();
     }
   };
-  const models = guarded(createModelsHandler({ llm: ctx.llm, getConfig, defaultSelection: () => getDefaultSelection() }));
-  const optimize = guarded(createOptimizeHandler({ llm: ctx.llm, getConfig, getDefaultSelection }));
+  // One shared catalog cache between the settings picker and the route fallback.
+  const listCatalog = defaultCatalogLister(ctx.llm);
+  const models = guarded(createModelsHandler({ llm: ctx.llm, getConfig, defaultSelection: () => getDefaultSelection(), listCatalog }));
+  const optimize = guarded(createOptimizeHandler({ llm: ctx.llm, getConfig, getDefaultSelection, listCatalog }));
   const disposers = [
     webServer.register({ kind: 'exact', path: ROUTES.models, auth: 'required', handler: models }),
     webServer.register({ kind: 'exact', path: ROUTES.optimize, auth: 'required', handler: optimize }),

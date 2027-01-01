@@ -118,6 +118,60 @@ test('only human messages are interpreted, not injected context', async () => {
   await handle.dispose(); await h.ctx.fiber.dispose();
 });
 
+test('a parked interpretation falls back and delivers the original before the adapter resumes', async () => {
+  const parked = Promise.withResolvers();
+  const h = await createHarness({ plugin, responder: ({ model }) => model === 'fast' ? parked.promise : 'main answer', pluginConfig: { provider: 'test', model: 'fast', timeoutMs: 1000 } });
+  const handle = await createAgent(h);
+  const a = handle.agent;
+  const content = [{ type: 'text', text: '帮我整理桌面' }];
+  let watchdog;
+  try {
+    a.followup({ role: 'user', id: 'parked', content, source: { kind: 'user' } });
+    await Promise.race([a.whenIdle(), new Promise((_, reject) => { watchdog = setTimeout(() => reject(new Error('parked adapter held the main turn')), 2200); })]);
+    const events = a.session.snapshotEvents();
+    const users = events.filter(e => e.type === 'user/message');
+    assert.equal(users.length, 2);
+    assert.deepEqual(users[0].data.content, content);
+    assert.equal(users[1].data.source.originalMessageId, 'parked');
+    assert.equal(users[1].data.source.status, 'fallback');
+    assert.match(users[1].data.source.reason, /timed out/);
+    assert.equal(events.filter(e => e.type === 'assistant/message').length, 1);
+  } finally {
+    clearTimeout(watchdog);
+    parked.resolve(JSON.stringify(brief));
+    await a.whenIdle();
+    await handle.dispose(); await h.ctx.fiber.dispose();
+  }
+});
+
+test('cancelling a parked pre-step appends no brief or projection event', async () => {
+  const entered = Promise.withResolvers();
+  const parked = Promise.withResolvers();
+  const h = await createHarness({ plugin, responder: ({ model }) => {
+    if (model !== 'fast') return 'main answer';
+    entered.resolve();
+    return parked.promise;
+  }, pluginConfig: { provider: 'test', model: 'fast', timeoutMs: 5000 } });
+  const handle = await createAgent(h);
+  const a = handle.agent;
+  let watchdog;
+  try {
+    const guard = new Promise((_, reject) => { watchdog = setTimeout(() => reject(new Error('cancel did not settle')), 1500); });
+    a.followup({ role: 'user', id: 'cancelled', content: [{ type: 'text', text: '帮我整理桌面' }], source: { kind: 'user' } });
+    await Promise.race([entered.promise, guard]);
+    a.cancel({ kind: 'user' });
+    await Promise.race([a.whenIdle(), guard]);
+    const updates = a.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data.source.kind === 'intent-interpreter');
+    assert.equal(updates.length, 0, 'no brief record means no projection fold');
+    assert.equal(h.adapter.calls.length, 1, 'main model was not dispatched');
+  } finally {
+    clearTimeout(watchdog);
+    parked.resolve(JSON.stringify(brief));
+    await a.whenIdle();
+    await handle.dispose(); await h.ctx.fiber.dispose();
+  }
+});
+
 test('incomplete route (provider without model) falls back', async () => {
   const h = await createHarness({ plugin, responder: () => JSON.stringify(brief), pluginConfig: { provider: 'test', model: '' } });
   const handle = await createAgent(h);
@@ -164,4 +218,32 @@ test('resolveRoute prefers config then step selection', () => {
   assert.deepEqual(plugin.resolveRoute({ provider: 'main', model: 'big' }, { provider: '', model: '' }), { kind: 'ok', provider: 'main', model: 'big' });
   assert.equal(plugin.resolveRoute(undefined, { provider: '', model: '' }).kind, 'no-model');
   assert.equal(plugin.resolveRoute({ provider: 'm', model: 'b' }, { provider: 'x', model: '' }).kind, 'invalid-route');
+});
+
+test('two human messages in one pre-step each get a brief, in order', async () => {
+  const h = await createHarness({
+    plugin,
+    responder: (opts) => {
+      const request = opts.messages?.[0]?.content?.[0]?.text ?? '';
+      if (request.includes('第一条')) return JSON.stringify({ ...brief, intent: '第一条' });
+      if (request.includes('第二条')) return JSON.stringify({ ...brief, intent: '第二条' });
+      return 'main answer';
+    },
+    pluginConfig: { provider: 'test', model: 'fast' },
+  });
+  const handle = await createAgent(h);
+  const a = handle.agent;
+  a.followup({ role: 'user', id: 'm1', content: [{ type: 'text', text: '第一条请求：整理桌面' }], source: { kind: 'user' } });
+  a.followup({ role: 'user', id: 'm2', content: [{ type: 'text', text: '第二条请求：写周报' }], source: { kind: 'user' } });
+  await a.whenIdle();
+  const users = a.session.snapshotEvents().filter(e => e.type === 'user/message').map(e => e.data);
+  const humanIds = users.filter(u => u.source.kind === 'user').map(u => u.id);
+  assert.deepEqual(humanIds, ['m1', 'm2']);
+  const briefs = users.filter(u => u.source.kind === 'intent-interpreter');
+  assert.equal(briefs.length, 2);
+  assert.equal(briefs[0].source.originalMessageId, 'm1');
+  assert.equal(briefs[1].source.originalMessageId, 'm2');
+  assert.equal(briefs[0].source.brief.intent, '第一条');
+  assert.equal(briefs[1].source.brief.intent, '第二条');
+  await handle.dispose(); await h.ctx.fiber.dispose();
 });

@@ -100,6 +100,12 @@ test('validateOptimizeResult rejects lost variables, code blocks and URLs', () =
   assert.ok(lost.message.includes('{{type}}'));
 });
 
+test('keeps missing-variable order and accepts unchanged code outside fences', () => {
+  const original = '{{b}} {{ a }} {{b}} {{keep}}\n```js\nconst a = 1;\n```';
+  const verdict = core.validateOptimizeResult('Keep {{keep}} and const a = 1;', original);
+  assert.deepEqual(verdict.missing, { variables: ['b', 'a'], codeBlocks: [], urls: [] });
+});
+
 test('validateOptimizeResult rejects empty and oversized results', () => {
   assert.equal(core.validateOptimizeResult('   ', 'x').code, 'EMPTY_RESULT');
   assert.equal(core.validateOptimizeResult('x'.repeat(core.OPTIMIZE_LIMITS.maxResultChars + 1), 'x').code, 'RESULT_TOO_LONG');
@@ -162,4 +168,68 @@ test('createNdjsonParser handles split chunks, trailing lines and bad lines', ()
   const p2 = core.createNdjsonParser(e => empty.push(e));
   p2.push('{"type":"done"}\n');
   assert.deepEqual(empty, [{ type: 'done' }]);
+});
+
+test('extractUrls trims Markdown and sentence boundaries but keeps balanced parens', () => {
+  assert.deepEqual(
+    core.extractUrls('看 [文档](https://example.com/a) 和 **https://example.com/d** 以及（https://example.com/b），还有 https://example.com/e.'),
+    ['https://example.com/a', 'https://example.com/d', 'https://example.com/b', 'https://example.com/e'],
+  );
+  assert.deepEqual(core.extractUrls('参考 https://en.wikipedia.org/wiki/Foo_(bar) 一下'), ['https://en.wikipedia.org/wiki/Foo_(bar)']);
+  assert.deepEqual(core.extractUrls('a https://example.com/x?q=1&y=2#frag; b'), ['https://example.com/x?q=1&y=2#frag']);
+});
+
+test('validateOptimizeResult accepts a faithful rewrite of a Markdown-linked draft', () => {
+  const draft = '看 [文档](https://example.com/a) 和 **https://example.com/d**，按 {{name}} 整理';
+  const result = core.validateOptimizeResult('阅读 [文档](https://example.com/a) 以及 https://example.com/d，并按 {{name}} 整理。', draft);
+  assert.equal(result.ok, true, result.message);
+  // A rewrite that actually drops the URL must still be blocked.
+  const lost = core.validateOptimizeResult('阅读文档并按 {{name}} 整理。', draft);
+  assert.equal(lost.ok, false);
+  assert.equal(lost.code, 'FIDELITY');
+  assert.deepEqual(lost.missing.urls, ['https://example.com/a', 'https://example.com/d']);
+});
+
+test('validateOptimizeResult stays linear on a draft with many placeholders', () => {
+  const many = Array.from({ length: 800 }, (_, i) => `{{var${i}}}`).join(' ');
+  const started = performance.now();
+  const result = core.validateOptimizeResult(many, many);
+  const elapsed = performance.now() - started;
+  assert.equal(result.ok, true);
+  assert.ok(elapsed < 100, `expected under 100ms, took ${elapsed.toFixed(1)}ms`);
+});
+
+test('validateOptimizeResult handles a large draft quickly', () => {
+  const draft = `${'要求 {{v1}} https://example.com/a\n'.repeat(300)}${'x'.repeat(5000)}`;
+  const started = performance.now();
+  const result = core.validateOptimizeResult(draft, draft);
+  const elapsed = performance.now() - started;
+  assert.equal(result.ok, true);
+  assert.ok(elapsed < 200, `expected under 200ms, took ${elapsed.toFixed(1)}ms`);
+});
+
+test('createNdjsonParser drops an overlong line with one protocol-error and keeps parsing', () => {
+  const events = [];
+  const parser = core.createNdjsonParser(event => events.push(event), { maxLineChars: 200 });
+  parser.push(`${'x'.repeat(500)}\n{"type":"delta","text":"ok"}\n`);
+  parser.end();
+  assert.deepEqual(events, [{ type: 'protocol-error' }, { type: 'delta', text: 'ok' }]);
+  const unbounded = [];
+  const p2 = core.createNdjsonParser(event => unbounded.push(event), { maxLineChars: 50 });
+  p2.push('y'.repeat(80));
+  p2.push('z'.repeat(80));
+  p2.end();
+  assert.deepEqual(unbounded, [{ type: 'protocol-error' }, { type: 'protocol-error' }]);
+});
+
+test('createNdjsonParser handles a large single chunk quickly', () => {
+  const line = `${JSON.stringify({ type: 'delta', text: 'hello world' })}\n`;
+  let count = 0;
+  const parser = core.createNdjsonParser(() => { count += 1; });
+  const started = performance.now();
+  parser.push(line.repeat(20_000));
+  parser.end();
+  const elapsed = performance.now() - started;
+  assert.equal(count, 20_000);
+  assert.ok(elapsed < 200, `expected under 200ms, took ${elapsed.toFixed(1)}ms`);
 });

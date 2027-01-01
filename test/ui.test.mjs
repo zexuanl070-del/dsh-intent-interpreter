@@ -379,6 +379,156 @@ try {
   check((await page.locator('[data-dii-panel] button', { hasText: /替换草稿|覆盖草稿/ }).count()) === 0, 'refs captured at request time keep replacement blocked');
   await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
 
+  // ---- Regression: streaming deltas do not re-render the always-mounted button ----
+  await page.evaluate(() => {
+    window.__fixture.setInput({ draft: '流式性能测试', occurrences: [], quotes: [], claim: undefined });
+    window.__fixture.resetLog();
+    window.__btn = document.querySelector('[data-dii-optimize]');
+    window.__btnRenders = 0;
+    const observer = new MutationObserver(() => { window.__btnRenders += 1; });
+    observer.observe(window.__btn, { attributes: true, childList: true, characterData: true });
+    window.__btnObserver = observer;
+  });
+  const manyDeltas = [{ type: 'meta', route: 'deepseek/deepseek-flash', mode: 'concise' }];
+  for (let i = 0; i < 200; i += 1) manyDeltas.push({ type: 'delta', text: `第${i}段 ` });
+  manyDeltas.push({ type: 'done', elapsedMs: 5 });
+  await page.evaluate((events) => window.__fixture.queueOptimize([{ ok: true, events }]), manyDeltas);
+  await page.locator('[data-dii-optimize]').click();
+  await waitFor(async () => (await page.locator('[data-dii-panel]').count()) === 1, 'panel opens for streaming perf test');
+  await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+  await waitFor(async () => (await resultText()).includes('第199段'), '200 deltas rendered');
+  await page.waitForTimeout(120);
+  const buttonMutations = await page.evaluate(() => {
+    window.__btnObserver?.disconnect();
+    return { sameNode: window.__btn === document.querySelector('[data-dii-optimize]'), renders: window.__btnRenders };
+  });
+  check(buttonMutations.sameNode, 'optimize button DOM node is reused across a streaming run');
+  // The button legitimately changes at the start (busy) and end (idle) of a run;
+  // it must not mutate once per delta (200 deltas here).
+  check(buttonMutations.renders <= 6, `streaming deltas did not re-render the button per chunk (mutations=${buttonMutations.renders})`);
+  await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
+
+  // Deferred errors from either JSON branch must not replace the next run's UI.
+  for (const httpOk of [false, true]) {
+    await page.evaluate(ok => {
+      const gate = Promise.withResolvers();
+      window.__jsonRead = false;
+      window.__resolveJson = gate.resolve;
+      window.__fixture.setInput({ draft: '异步状态回归', phase: 'plain', occurrences: [] });
+      window.__fixture.queueOptimize([{ response: {
+        ok, headers: new Headers({ 'content-type': 'application/json' }),
+        json() { window.__jsonRead = true; return gate.promise; },
+      } }, { ok: true, events: window.__chunked('仅展示新请求') }]);
+    }, httpOk);
+    await page.locator('[data-dii-optimize]').click();
+    await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+    await page.waitForFunction(() => window.__jsonRead);
+    await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
+    await page.locator('[data-dii-optimize]').click();
+    await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+    await page.locator('textarea[data-dii-result]').waitFor();
+    await page.evaluate(async () => { window.__resolveJson({ error: { message: '过期错误' } }); await new Promise(requestAnimationFrame); });
+    check((await resultText()) === '仅展示新请求' && !(await page.locator('[data-dii-panel]').innerText()).includes('过期错误'), `late JSON ignored (ok=${httpOk})`);
+    await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
+  }
+
+  // Control the animation frame and leave the transport open to prove that
+  // previews publish before EOF, once per frame, even with split UTF-8 bytes.
+  await page.evaluate(() => {
+    const f = window.__fixture;
+    const store = f.registrations.find(r => r.id === 'intent-interpreter-optimize-panel').options.inject().store;
+    const oldSet = store.set;
+    let publishes = 0;
+    store.set = patch => { if (patch && Object.keys(patch).join() === 'result') publishes++; return oldSet(patch); };
+    const frames = new Map();
+    let next = 0;
+    const raf = window.requestAnimationFrame;
+    const caf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = fn => { frames.set(++next, fn); return next; };
+    window.cancelAnimationFrame = id => frames.delete(id);
+    let writer;
+    let cancelled = 0;
+    const body = new ReadableStream({ start(c) { writer = c; }, cancel() { cancelled++; } });
+    f.setInput({ draft: '分段预览', occurrences: [] });
+    f.queueOptimize([{ response: new Response(body, { headers: { 'content-type': 'application/x-ndjson' } }) }]);
+    window.__controlled = {
+      push(events, split = false) {
+        const bytes = new TextEncoder().encode(events.map(e => JSON.stringify(e) + '\n').join(''));
+        if (!split) writer.enqueue(bytes);
+        else { const at = bytes.findIndex(b => b >= 128) + 1; writer.enqueue(bytes.slice(0, at)); writer.enqueue(bytes.slice(at)); }
+      },
+      frame() { for (const [id, callback] of [...frames]) { frames.delete(id); callback(performance.now()); } },
+      stats: () => ({ pending: frames.size, publishes, cancelled, locked: body.locked }),
+      restore() { window.requestAnimationFrame = raf; window.cancelAnimationFrame = caf; store.set = oldSet; },
+    };
+  });
+  // Playwright's click actionability uses browser RAF; the fixture owns RAF
+  // for this case, so trigger the actual DOM handlers without actionability polling.
+  await page.locator('[data-dii-optimize]').dispatchEvent('click');
+  await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).dispatchEvent('click');
+  await page.evaluate(async () => {
+    window.__controlled.push([{ type: 'delta', text: '你好' }, ...Array.from({ length: 200 }, () => ({ type: 'delta', text: '🙂' }))], true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  const beforeFrame = await page.evaluate(() => window.__controlled.stats());
+  check(beforeFrame.publishes === 0 && beforeFrame.pending === 1, '201 deltas schedule one preview before the next frame');
+  await page.evaluate(() => window.__controlled.frame());
+  check((await resultText()) === `你好${'🙂'.repeat(200)}`, 'one frame displays exact split UTF-8 preview before EOF');
+  await page.evaluate(async () => {
+    window.__controlled.push([{ type: 'delta', text: '未刷新' }]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  await page.locator('[data-dii-panel] button', { hasText: '取消' }).dispatchEvent('click');
+  const afterCancel = await page.evaluate(() => { const c = window.__controlled; const stats = c.stats(); c.restore(); return stats; });
+  check(afterCancel.publishes === 1 && afterCancel.pending === 0 && afterCancel.cancelled === 1 && !afterCancel.locked, `cancel clears preview, reader and lock (${JSON.stringify(afterCancel)})`);
+  check((await resultText()).endsWith('未刷新') && (await page.locator('[data-dii-panel] button', { hasText: /替换草稿|覆盖草稿/ }).count()) === 0, 'cancel keeps accepted partial output copy-only');
+  await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
+
+  await page.evaluate(() => {
+    window.__fixture.queueOptimize([{ ok: true, events: [{ type: 'delta', text: '可复制' }, { type: 'delta', text: 'x'.repeat(24001) }, { type: 'done' }] }]);
+  });
+  await page.locator('[data-dii-optimize]').click();
+  await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+  await page.locator('[data-dii-panel] [role=alert]').waitFor();
+  check((await resultText()) === '可复制' && (await page.locator('[data-dii-panel] button', { hasText: /替换草稿|覆盖草稿/ }).count()) === 0, 'oversized result is stopped and cannot be written back');
+  await page.locator('[data-dii-panel] button', { hasText: '关闭' }).click();
+
+  // ---- Regression: undo is disabled (and keeps its entry) outside the plain phase ----
+  await page.evaluate(() => { window.__fixture.setInput({ draft: '撤销阶段测试', occurrences: [], quotes: [], claim: undefined }); window.__fixture.resetLog(); });
+  await page.evaluate((events) => window.__fixture.queueOptimize([{ ok: true, events }]), chunked('撤销后的草稿'));
+  await page.locator('[data-dii-optimize]').click();
+  await waitFor(async () => (await page.locator('[data-dii-panel]').count()) === 1, 'panel opens for undo phase test');
+  await page.locator('[data-dii-panel] button', { hasText: '开始优化' }).click();
+  await waitFor(async () => (await page.locator('[data-dii-panel] button', { hasText: '替换草稿' }).count()) === 1, 'replace ready for undo phase test');
+  await page.locator('[data-dii-panel] button', { hasText: '替换草稿' }).click();
+  await waitFor(async () => (await page.locator('[data-dii-undo] button').count()) === 1, 'undo shown after replace');
+  await page.evaluate(() => window.__fixture.setInput({ phase: 'plain' === 'x' ? 'plain' : 'freeze' }));
+  await page.evaluate(() => { window.__fixture.resetLog(); });
+  await waitFor(async () => await page.locator('[data-dii-undo] button').isDisabled(), 'undo disabled outside plain phase');
+  const blockedRestore = await page.evaluate(() => window.__fixture.inputActionsLog.filter(a => a.op === 'setDraft').length);
+  check(blockedRestore === 0, 'disabled undo does not call setDraft');
+  // Returning to plain restores the affordance and clears it after use.
+  await page.evaluate(() => window.__fixture.setInput({ phase: 'plain' }));
+  await waitFor(async () => !(await page.locator('[data-dii-undo] button').isDisabled()), 'undo re-enabled in plain phase');
+  await page.locator('[data-dii-undo] button').click();
+  await waitFor(async () => (await draft()) === '撤销阶段测试', 'undo works after returning to plain phase');
+  check((await page.locator('[data-dii-undo]').count()) === 0, 'undo entry cleared after use');
+
+  // ---- Regression: model catalog failure offers a retry that succeeds ----
+  // Re-mount at the very start of a page so the settings section refetches the catalog.
+  await page.goto(url, { waitUntil: 'load' });
+  assert.equal(await page.evaluate(() => { window.__fixture.setFailModels(true); return window.__fixture.load(); }), true, 'plugin remounted for retry test');
+  await page.waitForSelector('[data-dii-optimize]');
+  // The reloaded page needs the scripted-event helper again for later checks.
+  await page.evaluate(({ chunkedSrc }) => { window.__chunked = new Function(`return (${chunkedSrc})`)(); }, { chunkedSrc: chunked.toString() });
+  await waitFor(async () => (await page.locator('[data-dii-retry]').count()) >= 1, 'retry button shown when the model catalog fails');
+  check((await page.locator('[data-fixture="settings"]').innerText()).includes('拿不到模型列表'), 'failure message shown');
+  await page.evaluate(() => window.__fixture.setFailModels(false));
+  await page.locator('[data-dii-retry]').first().click();
+  await waitFor(async () => (await page.locator('[data-fixture="settings"] select').count()) >= 3, 'catalog recovered after retry');
+  check((await page.locator('[data-dii-retry]').count()) === 0, 'retry button disappears after success');
+  await page.evaluate(() => { window.__fixture.setConfig({ optimizeEnabled: true }); window.__fixture.setInput({ draft: '重试后的草稿', occurrences: [], phase: 'plain' }); });
+
   // disabled by config hides the optimize button
   await page.evaluate(() => window.__fixture.setConfig({ optimizeEnabled: false }));
   await waitFor(async () => await page.locator('[data-dii-optimize]').isDisabled(), 'button disabled when optimizeEnabled=false in config');

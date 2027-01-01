@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.1 — 2026-01-02
+
+### Performance
+
+- **Fidelity validation is linear again**: `extractVariables` / `extractCodeBlocks` / `extractUrls` deduplicate with `Set` and `validateOptimizeResult` computes each side once instead of re-scanning the whole result per item. A draft with 800 `{{placeholders}}` dropped from **600 ms → <1 ms**.
+- **NDJSON parser**: scans with a cursor instead of re-slicing the buffer per line (20k lines in one chunk: 16 ms → ~8–12 ms) and enforces `maxLineChars` (1 MB): an overlong line or unterminated buffer emits one `protocol-error` and is dropped, so a hostile/runaway stream cannot grow memory without bound.
+- **Model catalog**: providers are now listed in **parallel** (`Promise.all`) instead of sequentially, sharing one 15 s TTL cache between `GET /api/intent-interpreter/models` and the optimizer route fallback. A failed catalog is never cached, so the settings picker can retry immediately.
+- **Client renders**: the always-mounted **✨ Optimize** button and dock subscribe to narrow store/input slices, streaming deltas only re-render the result area, result rendering is `requestAnimationFrame`-coalesced, and the copy-feedback timer is cleared on unmount/close.
+
+### Stability
+
+- **Timeout vs cancel vs disconnect**: host timeout is now tracked explicitly; an adapter that rejects on abort yields `TIMEOUT`, a client disconnect yields `ABORTED`, and neither can be misreported as the other. Pre-header preparation timeout answers HTTP **504**, a failed pre-header preparation answers **502**, and a runaway stream stops at `maxResultChars` with `RESULT_TOO_LONG`.
+- **Non-cooperative adapters** cannot hang the route: `prepareCall`, `iterator.next()`, stream writes (backpressure via `drain`) and iterator `return()` are all bounded by the abortable deadline; the intent-brief path no longer blocks the main turn when an adapter ignores abort and caps buffered output.
+- **Request bodies**: an oversized `Content-Length` is rejected with 413 before reading; an oversized body is still drained so the client can read the 413 on a keep-alive connection.
+- **URL fidelity false positives**: `extractUrls` now trims sentence punctuation and Markdown boundaries (`[doc](https://…)`, `**https://…**`, full-width brackets) while preserving balanced parentheses such as `https://en.wikipedia.org/wiki/Foo_(bar)`, so faithful rewrites are no longer flagged as "link lost".
+- **Undo**: disabled (and its entry kept) outside the `plain` composer phase instead of silently doing nothing; cleared on use.
+- **Model picker**: a failed catalog now shows a **Retry** button (en/zh) that refetches; the failure state no longer leaves the settings page without a recovery path.
+- **Run ownership**: each optimize run owns a run token / reader cleanup; late chunks, late responses, session switches and panel unmounts cannot write stale text or leak the reader.
+
+### Tests
+
+- Node: **84** tests (core 14, optimize-core 22, routes 22, host 12, package 8, universal 16) — includes 16 new regression/performance tests: Markdown URL boundaries, 800-variable and large-draft timing guards, overlong NDJSON lines, timeout-vs-abort classification, 413 precheck, runaway stream cutoff, parallel catalog + TTL cache, failed-catalog retry, parked-adapter fallback, and two human messages in one pre-step.
+- UI: **79** isolated Chromium checks (was 66): 200-delta streaming does not re-render the button per chunk, one animation frame coalesces 201 deltas into one publish, split UTF-8 is preserved across chunks, cancel clears the preview/reader/lock while keeping partial output copy-only, an oversized result stops and cannot be written back, undo is disabled outside `plain` and still restores afterwards, and a failed model catalog shows Retry then recovers.
+- Not validated by installing into a live DSH profile; no public user bug reports were available on any channel, so all fixes come from internal audit and real-HTTP probes (documented in the final report).
+
 ## 0.5.0 — 2026-12-31
 
 ### Fixed — real DSH 0.4.0-rc.2 contract bugs

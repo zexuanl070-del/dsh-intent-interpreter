@@ -167,6 +167,7 @@
       fixture.optimizeRequests.push({ url: target, method: init.method || 'GET', headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
       const scripted = fixture.optimizeQueue.shift() || { ok: false, status: 500, json: { ok: false, error: { code: 'INTERNAL', message: 'no scripted response' } } };
       if (scripted.promise) await scripted.promise;
+      if (scripted.response) return scripted.response;
       if (!scripted.ok) return new Response(JSON.stringify(scripted.json ?? {}), { status: scripted.status ?? 500, headers: { 'content-type': 'application/json' } });
       if (scripted.json) return new Response(JSON.stringify(scripted.json), { status: 200, headers: { 'content-type': 'application/json' } });
       if (scripted.hang) return new Response(hangingStream(scripted.events ?? []), { status: 200, headers: { 'content-type': 'application/x-ndjson' } });

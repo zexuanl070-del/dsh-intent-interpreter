@@ -24,6 +24,10 @@ export const OPTIMIZE_LIMITS = Object.freeze({
   minMaxOutputTokens: 256,
   maxMaxOutputTokens: 8_192,
   undoWindowMs: 30_000,
+  // NDJSON framing limits: one line and one unterminated buffer.
+  maxLineChars: 1_000_000,
+  // Model catalog cache TTL for the settings picker and route fallback.
+  catalogCacheTtlMs: 15_000,
 });
 
 /** Stable system prompts: untrusted draft content never enters these strings. */
@@ -138,8 +142,9 @@ export function stripOuterFence(text) {
 /** Collect {{variable}} placeholders (names only, unique, order-stable). */
 export function extractVariables(text) {
   const names = [];
+  const seen = new Set();
   for (const match of String(text ?? '').matchAll(/\{\{\s*([A-Za-z0-9_.\-\u4e00-\u9fff]+)\s*\}\}/gu)) {
-    if (!names.includes(match[1])) names.push(match[1]);
+    if (!seen.has(match[1])) { seen.add(match[1]); names.push(match[1]); }
   }
   return names;
 }
@@ -147,19 +152,47 @@ export function extractVariables(text) {
 /** Collect fenced code blocks' inner content (trimmed, unique). */
 export function extractCodeBlocks(text) {
   const blocks = [];
+  const seen = new Set();
   for (const match of String(text ?? '').matchAll(/```[^\n]*\r?\n([\s\S]*?)\r?\n```/gu)) {
     const inner = match[1].trim();
-    if (inner && !blocks.includes(inner)) blocks.push(inner);
+    if (inner && !seen.has(inner)) { seen.add(inner); blocks.push(inner); }
   }
   return blocks;
 }
 
-/** Collect http(s) URLs (unique, trailing punctuation trimmed). */
+/**
+ * Trim characters that surround a URL in Markdown/plain text (sentence
+ * punctuation, emphasis markers, and an unbalanced closing paren/bracket).
+ * Balanced parens inside the URL (e.g. Wikipedia `Foo_(bar)`) are preserved.
+ */
+function trimUrlBoundary(raw) {
+  let end = raw.replace(/[.,;:!?*]+$/u, '').length;
+  if (raw[end - 1] !== ')' && raw[end - 1] !== ']') return raw.slice(0, end);
+  let parens = 0;
+  let brackets = 0;
+  for (let i = 0; i < end; i++) {
+    if (raw[i] === '(') parens++;
+    if (raw[i] === ')') parens--;
+    if (raw[i] === '[') brackets++;
+    if (raw[i] === ']') brackets--;
+  }
+  while (end > 0) {
+    const ch = raw[end - 1];
+    if (ch === ')' && parens < 0) parens++;
+    else if (ch === ']' && brackets < 0) brackets++;
+    else if (!'.,;:!?*'.includes(ch)) break;
+    end--;
+  }
+  return raw.slice(0, end);
+}
+
+/** Collect http(s) URLs (unique, trailing punctuation/Markdown boundaries trimmed). */
 export function extractUrls(text) {
   const urls = [];
+  const seen = new Set();
   for (const match of String(text ?? '').matchAll(/https?:\/\/[A-Za-z0-9\-._~:\/?#\[\]@!$&'()*+,;=%]+/gu)) {
-    const url = match[0].replace(/[.,;:!?]+$/u, '');
-    if (url && !urls.includes(url)) urls.push(url);
+    const url = trimUrlBoundary(match[0]);
+    if (url && !seen.has(url)) { seen.add(url); urls.push(url); }
   }
   return urls;
 }
@@ -177,8 +210,10 @@ export function validateOptimizeResult(raw, originalDraft) {
   }
   const missing = { variables: [], codeBlocks: [], urls: [] };
   const draft = typeof originalDraft === 'string' ? originalDraft : '';
-  for (const name of extractVariables(draft)) {
-    if (!extractVariables(text).includes(name)) missing.variables.push(name);
+  const variables = extractVariables(draft);
+  if (variables.length) {
+    const resultVariables = new Set(extractVariables(text));
+    for (const name of variables) if (!resultVariables.has(name)) missing.variables.push(name);
   }
   for (const block of extractCodeBlocks(draft)) {
     if (!text.includes(block)) missing.codeBlocks.push(block.slice(0, 80));
@@ -234,9 +269,17 @@ export function formatElapsedSeconds(ms) {
   return String(Math.round(value / 1000));
 }
 
-/** Create a newline-buffered parser for the NDJSON event stream. */
-export function createNdjsonParser(onEvent) {
+/**
+ * Create a newline-buffered parser for the NDJSON event stream.
+ * Bounded framing: an overlong line (or an unterminated buffer that grows past
+ * `maxLineChars`) emits one `protocol-error` and is dropped instead of being
+ * kept in memory forever. A cursor avoids re-slicing the whole buffer per line.
+ */
+export function createNdjsonParser(onEvent, options = {}) {
+  const maxLineChars = Number.isFinite(options.maxLineChars) && options.maxLineChars > 0
+    ? options.maxLineChars : OPTIMIZE_LIMITS.maxLineChars;
   let buffer = '';
+  let cursor = 0;
   const emit = line => {
     const trimmed = line.trim();
     if (!trimmed) return;
@@ -248,14 +291,28 @@ export function createNdjsonParser(onEvent) {
     push(chunk) {
       buffer += String(chunk ?? '');
       let index;
-      while ((index = buffer.indexOf('\n')) >= 0) {
-        emit(buffer.slice(0, index));
-        buffer = buffer.slice(index + 1);
+      while ((index = buffer.indexOf('\n', cursor)) >= 0) {
+        const start = cursor;
+        cursor = index + 1;
+        if (index - start > maxLineChars) { onEvent({ type: 'protocol-error' }); continue; }
+        emit(buffer.slice(start, index));
+      }
+      if (cursor > 0) {
+        buffer = buffer.slice(cursor);
+        cursor = 0;
+      }
+      if (buffer.length > maxLineChars) {
+        buffer = '';
+        onEvent({ type: 'protocol-error' });
       }
     },
     end() {
-      if (buffer.trim()) emit(buffer);
+      if (cursor < buffer.length) {
+        if (buffer.length - cursor > maxLineChars) onEvent({ type: 'protocol-error' });
+        else emit(buffer.slice(cursor));
+      }
       buffer = '';
+      cursor = 0;
     },
   };
 }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { OPTIMIZE_LIMITS } from '../src/optimize-core.js';
 import * as plugin from '../index.js';
 
 const DRAFT = '帮我按类型整理桌面 {{folder}}';
@@ -40,6 +41,105 @@ async function ndjson(response) {
   const text = await response.text();
   return text.split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
+
+function postOptimize(base, body = VALID_BODY, signal = AbortSignal.timeout(1000)) {
+  return fetch(`${base}/optimize`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
+}
+
+test('disconnect while discovering models settles the route without dispatching', async () => {
+  const entered = Promise.withResolvers();
+  const catalog = Promise.withResolvers();
+  const settled = Promise.withResolvers();
+  const llm = fakeLlm();
+  llm.listModels = () => { entered.resolve(); return catalog.promise; };
+  const handler = plugin.createOptimizeHandler({ llm });
+  const { base, close } = await serve(async (req, res) => {
+    res.on('close', () => catalog.resolve([{ id: 'fast' }]));
+    try { await handler(req, res); } finally { settled.resolve(); }
+  });
+  const controller = new AbortController();
+  const response = postOptimize(base, { draft: DRAFT }, AbortSignal.any([controller.signal, AbortSignal.timeout(1000)]));
+  response.catch(() => {});
+  try {
+    await Promise.race([entered.promise, response]);
+    controller.abort();
+    await assert.rejects(response, { name: 'AbortError' });
+    await settled.promise;
+    assert.equal(llm.calls.length, 0);
+  } finally { catalog.resolve([]); await close(); }
+});
+
+test('noncooperative preparation times out before headers and never dispatches late', async () => {
+  const prepared = Promise.withResolvers();
+  let calls = 0;
+  let prepSignal;
+  const llm = { prepareCall: (_config, signal) => { prepSignal = signal; return prepared.promise; } };
+  const { base, close } = await serve(plugin.createOptimizeHandler({ llm, timeoutMs: 35, minTimeoutMs: 1 }));
+  try {
+    const response = await postOptimize(base);
+    assert.equal(response.status, 504);
+    assert.equal((await response.json()).error.code, 'TIMEOUT');
+    assert.equal(prepSignal.aborted, true);
+  } finally {
+    prepared.resolve({ stream() { calls++; return (async function* () {})(); } });
+    await close();
+  }
+  assert.equal(calls, 0);
+});
+
+test('noncooperative stream read and cleanup cannot hold the response open', async () => {
+  const parked = Promise.withResolvers();
+  let returned = 0;
+  const iterator = {
+    next: () => parked.promise,
+    return() { returned++; return parked.promise; },
+  };
+  const llm = fakeLlm({ onStream: () => ({ [Symbol.asyncIterator]: () => iterator }) });
+  const { base, close } = await serve(plugin.createOptimizeHandler({ llm, timeoutMs: 35, minTimeoutMs: 1 }));
+  try {
+    const events = await ndjson(await postOptimize(base));
+    assert.deepEqual(events.map(e => [e.type, e.code]), [['meta', undefined], ['error', 'TIMEOUT']]);
+    assert.equal(returned, 1);
+  } finally { parked.resolve({ done: true }); await close(); }
+});
+
+test('route stops pulling while the socket is backpressured and emits one timeout', async () => {
+  const reads = [];
+  let returned = 0;
+  const iterator = {
+    next() { reads.push('next'); return { value: { type: 'text-delta', text: 'x' } }; },
+    return() { returned++; return { done: true }; },
+  };
+  const handler = plugin.createOptimizeHandler({ llm: fakeLlm({ onStream: () => ({ [Symbol.asyncIterator]: () => iterator }) }), timeoutMs: 45, minTimeoutMs: 1 });
+  const { base, close } = await serve((req, res) => {
+    const write = res.write.bind(res);
+    res.write = (chunk, ...args) => { const ok = write(chunk, ...args); return JSON.parse(chunk).type === 'delta' ? false : ok; };
+    return handler(req, res);
+  });
+  try {
+    const events = await ndjson(await postOptimize(base));
+    assert.deepEqual(events.map(e => e.type), ['meta', 'delta', 'error']);
+    assert.equal(events.at(-1).code, 'TIMEOUT');
+    assert.equal(reads.length, 1);
+    assert.equal(returned, 1);
+  } finally { await close(); }
+});
+
+test('optimizer accepts exactly the result limit but never publishes an overflowing delta', async () => {
+  const limit = OPTIMIZE_LIMITS.maxResultChars;
+  for (const extra of ['', 'x']) {
+    const llm = fakeLlm({ chunks: [
+      { type: 'text-delta', text: 'x'.repeat(limit) }, { type: 'text-delta', text: extra }, { type: 'finish', reason: { kind: 'stop' } },
+    ] });
+    const { base, close } = await serve(plugin.createOptimizeHandler({ llm }));
+    try {
+      const events = await ndjson(await postOptimize(base));
+      assert.deepEqual(events.map(e => e.type), ['meta', 'delta', extra ? 'error' : 'done']);
+      assert.equal(events[1].text.length, limit);
+      if (extra) assert.equal(events[2].code, 'RESULT_TOO_LONG');
+    } finally { await close(); }
+  }
+});
 
 test('optimize handler streams meta, deltas, usage and done', async () => {
   const llm = fakeLlm();
@@ -352,4 +452,121 @@ test('readConfig exposes optimizer defaults and normalizes the language', () => 
   assert.equal(cfg.optimizeLanguage, 'auto');
   assert.equal(plugin.readConfig({ optimizeLanguage: 'klingon' }).optimizeLanguage, 'auto');
   assert.equal(plugin.readConfig({ optimizeEnabled: false, optimizeProvider: 'p', optimizeModel: 'm', optimizeLanguage: 'en' }).optimizeLanguage, 'en');
+});
+
+test('a timeout stays TIMEOUT even when the adapter rejects on abort', async () => {
+  const llm = {
+    listProviders: async () => [],
+    listModels: async () => [],
+    stream(options) {
+      return (async function* () {
+        yield { type: 'text-delta', index: 0, text: '慢' };
+        await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true }));
+      })();
+    },
+  };
+  const handler = plugin.createOptimizeHandler({ llm, getConfig: () => ({ optimizeEnabled: true }), timeoutMs: 30, minTimeoutMs: 1 });
+  const { base, close } = await serve(handler);
+  try {
+    const r = await fetch(`${base}/optimize`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(VALID_BODY) });
+    const events = await ndjson(r);
+    assert.equal(events.at(-1).type, 'error');
+    assert.equal(events.at(-1).code, 'TIMEOUT');
+  } finally { await close(); }
+});
+
+test('optimize handler rejects an oversized declared body before reading it', async () => {
+  const llm = fakeLlm();
+  const handler = plugin.createOptimizeHandler({ llm, getConfig: () => ({ optimizeEnabled: true }) });
+  const { base, close } = await serve(handler);
+  try {
+    const r = await fetch(`${base}/optimize`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...VALID_BODY, draft: 'x'.repeat(200_000) }),
+    });
+    assert.equal(r.status, 413);
+    assert.equal((await r.json()).error.code, 'BODY_TOO_LONG');
+    assert.equal(llm.calls.length, 0);
+  } finally { await close(); }
+});
+
+test('optimize handler aborts a runaway stream with RESULT_TOO_LONG', async () => {
+  const llm = {
+    listProviders: async () => [],
+    listModels: async () => [],
+    async *stream() {
+      for (let i = 0; i < 20_000; i += 1) yield { type: 'text-delta', index: 0, text: 'x'.repeat(10) };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+  };
+  const handler = plugin.createOptimizeHandler({ llm, getConfig: () => ({ optimizeEnabled: true }) });
+  const { base, close } = await serve(handler);
+  try {
+    const r = await fetch(`${base}/optimize`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(VALID_BODY) });
+    const events = await ndjson(r);
+    assert.equal(events.at(-1).type, 'error');
+    assert.equal(events.at(-1).code, 'RESULT_TOO_LONG');
+    const deltas = events.filter(e => e.type === 'delta').length;
+    assert.ok(deltas > 0 && deltas < 5000, `stream was cut after ${deltas} deltas`);
+    assert.ok(!events.some(e => e.type === 'done'));
+  } finally { await close(); }
+});
+
+test('models handler lists providers in parallel and reuses a fresh catalog cache', async () => {
+  const listCalls = [];
+  const providers = [
+    { id: 'slow', name: 'Slow' },
+    { id: 'fast', name: 'Fast' },
+  ];
+  // Both providers delay 120ms: serial listing costs >=240ms, parallel ~=120ms.
+  const models = {
+    slow: async () => { await new Promise(r => setTimeout(r, 120)); return [{ id: 's1', name: 'S1' }]; },
+    fast: async () => { await new Promise(r => setTimeout(r, 120)); return [{ id: 'f1', name: 'F1' }]; },
+  };
+  const llm = {
+    listProviders: async () => providers,
+    listModels: async id => { listCalls.push(id); return models[id](); },
+  };
+  let clock = 1_000;
+  const listCatalog = plugin.defaultCatalogLister(llm, { now: () => clock, ttlMs: 1000 });
+  const handler = plugin.createModelsHandler({ llm, getConfig: () => ({ optimizeEnabled: true }), listCatalog });
+  const { base, close } = await serve(handler);
+  try {
+    const started = Date.now();
+    const first = await (await fetch(`${base}/api/intent-interpreter/models`)).json();
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 220, `providers were listed serially (${elapsed}ms)`);
+    assert.deepEqual(first.groups.map(g => g.provider), ['slow', 'fast']);
+    assert.equal(listCalls.length, 2);
+    // A second request inside the TTL reuses the cache.
+    clock += 500;
+    const second = await (await fetch(`${base}/api/intent-interpreter/models`)).json();
+    assert.deepEqual(second.groups, first.groups);
+    assert.equal(listCalls.length, 2, 'catalog was listed again inside the TTL');
+    // After the TTL expires the catalog is refreshed.
+    clock += 600;
+    await fetch(`${base}/api/intent-interpreter/models`);
+    assert.equal(listCalls.length, 4);
+  } finally { await close(); }
+});
+
+test('a failed catalog is not cached so the settings picker can retry', async () => {
+  let fail = true;
+  let calls = 0;
+  const llm = {
+    listProviders: async () => [{ id: 'p', name: 'P' }],
+    listModels: async () => { calls += 1; if (fail) throw new Error('down'); return [{ id: 'm', name: 'M' }]; },
+  };
+  const listCatalog = plugin.defaultCatalogLister(llm, { now: () => 0, ttlMs: 60_000 });
+  const handler = plugin.createModelsHandler({ llm, getConfig: () => ({ optimizeEnabled: true }), listCatalog });
+  const { base, close } = await serve(handler);
+  try {
+    const first = await (await fetch(`${base}/api/intent-interpreter/models`)).json();
+    assert.deepEqual(first.groups, []);
+    assert.equal(calls, 1);
+    fail = false;
+    const second = await (await fetch(`${base}/api/intent-interpreter/models`)).json();
+    assert.deepEqual(second.groups.map(g => g.provider), ['p']);
+    assert.equal(calls, 2, 'a failed catalog must be retried');
+  } finally { await close(); }
 });
