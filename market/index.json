@@ -50,6 +50,30 @@
           "engines": {
             "dsh": "^0.4.0-rc.1"
           }
+        },
+        {
+          "version": "0.5.0",
+          "publishTimestamp": 1798694915,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zexuanl070-del/dsh-intent-interpreter",
+            "commit": "1b22947571e0c8a3177014043fa7f638605a6e88"
+          },
+          "engines": {
+            "dsh": "^0.4.0-rc.1"
+          }
+        },
+        {
+          "version": "0.4.0",
+          "publishTimestamp": 1798691123,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zexuanl070-del/dsh-intent-interpreter",
+            "commit": "828af2a6d252201a878106fc77e9032a97301b3f"
+          },
+          "engines": {
+            "dsh": "^0.4.0-rc.1"
+          }
         }
       ]
     }
