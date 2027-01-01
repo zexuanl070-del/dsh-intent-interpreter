@@ -29,7 +29,7 @@
         "en": "Prompt optimizer plus structured intent briefs for DeepSeek Harness: rewrite a draft into a clearer prompt without auto-sending, and append a reviewable advisory brief after each human message without changing the original.",
         "zh": "为 DeepSeek Harness 提供输入框提示词优化与结构化意图理解单：不会自动发送草稿，也不会改写原始消息。"
       },
-      "icon": "https://cdn.jsdelivr.net/gh/zexuanl070-del/dsh-intent-interpreter@1b22947571e0c8a3177014043fa7f638605a6e88/icon.svg",
+      "icon": "https://cdn.jsdelivr.net/gh/zexuanl070-del/dsh-intent-interpreter@bef0aa75e4c79623043f37dff96d0ad6c756baeb/icon.svg",
       "author": "zexuanl070-del",
       "homepage": "https://github.com/zexuanl070-del/dsh-intent-interpreter#readme",
       "repository": {
@@ -40,24 +40,12 @@
       },
       "versions": [
         {
-          "version": "0.5.0",
-          "publishTimestamp": 1798694915,
+          "version": "0.5.1",
+          "publishTimestamp": 1798819976,
           "source": {
             "type": "git",
             "url": "https://github.com/zexuanl070-del/dsh-intent-interpreter",
-            "commit": "1b22947571e0c8a3177014043fa7f638605a6e88"
-          },
-          "engines": {
-            "dsh": "^0.4.0-rc.1"
-          }
-        },
-        {
-          "version": "0.4.0",
-          "publishTimestamp": 1798691123,
-          "source": {
-            "type": "git",
-            "url": "https://github.com/zexuanl070-del/dsh-intent-interpreter",
-            "commit": "828af2a6d252201a878106fc77e9032a97301b3f"
+            "commit": "bef0aa75e4c79623043f37dff96d0ad6c756baeb"
           },
           "engines": {
             "dsh": "^0.4.0-rc.1"
