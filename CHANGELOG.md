@@ -18,6 +18,7 @@
 - **Undo**: disabled (and its entry kept) outside the `plain` composer phase instead of silently doing nothing; cleared on use.
 - **Model picker**: a failed catalog now shows a **Retry** button (en/zh) that refetches; the failure state no longer leaves the settings page without a recovery path.
 - **Run ownership**: each optimize run owns a run token / reader cleanup; late chunks, late responses, session switches and panel unmounts cannot write stale text or leak the reader.
+- **Install docs**: the self-hosted index now keeps the 0.5.0 and 0.4.0 entries alongside 0.5.1; the advertised URL is GitHub raw or the commit-pinned jsDelivr copy, because the unpinned jsDelivr `@main` URL still served an older cached index after the release push.
 
 ### Tests
 

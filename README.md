@@ -45,10 +45,10 @@ dsh plugin --profile web add https://github.com/zexuanl070-del/dsh-intent-interp
 The DSH plugin is not published to npm yet. In DSH, open **Plugins**, enable **Custom plugin indexes** under Experimental plugins, then **Discover** → **Add index source** and paste:
 
 ```text
-https://cdn.jsdelivr.net/gh/zexuanl070-del/dsh-intent-interpreter@main/market/index.json
+https://raw.githubusercontent.com/zexuanl070-del/dsh-intent-interpreter/main/market/index.json
 ```
 
-GitHub raw also serves the same file (`https://raw.githubusercontent.com/zexuanl070-del/dsh-intent-interpreter/main/market/index.json`) if jsDelivr is not reachable. Install **Prompt Optimizer / Intent Interpreter** from the list; the index pins the current v0.5.1 git commit. The index file passes the official `@deepseek-ai/dsh-plugin-market-index` format-1 parser. This route has not been installed into a live DSH profile by this repository. Details: [`market/README.md`](market/README.md).
+The pinned jsDelivr copy is `https://cdn.jsdelivr.net/gh/zexuanl070-del/dsh-intent-interpreter@5c80250/market/index.json` (the unpinned `@main` CDN URL may lag behind a push). Install **Prompt Optimizer / Intent Interpreter** from the list; the index pins the current v0.5.1 git commit. The index file passes the official `@deepseek-ai/dsh-plugin-market-index` format-1 parser. This route has not been installed into a live DSH profile by this repository. Details: [`market/README.md`](market/README.md).
 
 ## Configure
 
