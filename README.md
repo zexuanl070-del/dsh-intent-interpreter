@@ -34,6 +34,12 @@ For each direct human message, optionally asks a model to produce a structured "
 
 Add the bundle directory through **Plugins** → **Add plugin**, or install from source. The bundle declares `engines.dsh: ^0.4.0-rc.1`.
 
+To install the pinned DSH release (not the standalone CLI):
+
+```bash
+dsh plugin --profile web add https://github.com/zexuanl070-del/dsh-intent-interpreter/releases/download/v0.5.1/dsh-intent-interpreter-0.5.1.tgz
+```
+
 ### Install from the custom plugin index (no npm needed)
 
 The DSH plugin is not published to npm yet. In DSH, open **Plugins**, enable **Custom plugin indexes** under Experimental plugins, then **Discover** → **Add index source** and paste:
@@ -63,7 +69,7 @@ The optimizer routes are `POST /api/intent-interpreter/optimize` (NDJSON event s
 
 ## Verification
 
-Tested against the real `@deepseek-ai/dsh-agent-loop` 0.4.0-rc.2 in an isolated in-memory harness with a stub model, and the built browser bundle in real Chromium against an in-memory 0.4.0 contract fixture. 84 Node tests + 79 isolated browser checks + 16 universal tests pass (v0.5.1); the plugin is not installed into a live profile by this repository. See [`CHANGELOG.md`](CHANGELOG.md) for exact scope and known limits.
+Tested against the real `@deepseek-ai/dsh-agent-loop` 0.4.0-rc.2 in an isolated in-memory harness with a stub model, and the built browser bundle in real Chromium against an in-memory 0.4.0 contract fixture. 88 Node tests + 79 isolated browser checks + 16 universal tests pass (v0.5.1); the plugin is not installed into a live profile by this repository. See [`CHANGELOG.md`](CHANGELOG.md) for exact scope and known limits.
 
 ## Universal version (any AI CLI)
 

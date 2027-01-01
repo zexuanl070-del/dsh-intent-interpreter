@@ -1,18 +1,18 @@
 # Changelog
 
-## 0.5.1 — 2026-01-02
+## 0.5.1 — 2027-01-02
 
 ### Performance
 
-- **Fidelity validation is linear again**: `extractVariables` / `extractCodeBlocks` / `extractUrls` deduplicate with `Set` and `validateOptimizeResult` computes each side once instead of re-scanning the whole result per item. A draft with 800 `{{placeholders}}` dropped from **600 ms → <1 ms**.
-- **NDJSON parser**: scans with a cursor instead of re-slicing the buffer per line (20k lines in one chunk: 16 ms → ~8–12 ms) and enforces `maxLineChars` (1 MB): an overlong line or unterminated buffer emits one `protocol-error` and is dropped, so a hostile/runaway stream cannot grow memory without bound.
+- **Fidelity validation**: `Set` deduplicates findings in input order, and the result is scanned once for placeholders when needed. In a same-machine Node 22 A/B on a 20,500-character result with 500 placeholders, median/p95 improved from 135.859/145.163 ms to 0.157/0.217 ms (synthetic; not model latency).
+- **NDJSON parser**: scans with a cursor instead of re-slicing the buffer per line and limits each line and the retained unterminated buffer to 1,000,000 characters. The panel rejects malformed streams without write-back.
 - **Model catalog**: providers are now listed in **parallel** (`Promise.all`) instead of sequentially, sharing one 15 s TTL cache between `GET /api/intent-interpreter/models` and the optimizer route fallback. A failed catalog is never cached, so the settings picker can retry immediately.
-- **Client renders**: the always-mounted **✨ Optimize** button and dock subscribe to narrow store/input slices, streaming deltas only re-render the result area, result rendering is `requestAnimationFrame`-coalesced, and the copy-feedback timer is cleared on unmount/close.
+- **Client renders**: the **✨ Optimize** button and undo dock subscribe to selected state. Stream previews publish at most once per animation frame, with terminal results committed independently. A Chromium A/B with 200 deltas reduced preview publications from 200 to 1 without changing the resulting text; first paint can wait for a frame.
 
 ### Stability
 
-- **Timeout vs cancel vs disconnect**: host timeout is now tracked explicitly; an adapter that rejects on abort yields `TIMEOUT`, a client disconnect yields `ABORTED`, and neither can be misreported as the other. Pre-header preparation timeout answers HTTP **504**, a failed pre-header preparation answers **502**, and a runaway stream stops at `maxResultChars` with `RESULT_TOO_LONG`.
-- **Non-cooperative adapters** cannot hang the route: `prepareCall`, `iterator.next()`, stream writes (backpressure via `drain`) and iterator `return()` are all bounded by the abortable deadline; the intent-brief path no longer blocks the main turn when an adapter ignores abort and caps buffered output.
+- **Timeout and disconnect**: the optimizer answers HTTP **504** before streaming or one NDJSON `TIMEOUT` after streaming starts. A disconnected client receives no further writes; ordinary preparation failures still emit NDJSON `MODEL_ERROR`, and oversized output stops at 24,000 characters with `RESULT_TOO_LONG`.
+- **Non-cooperative adapters**: the deadline bounds waits for discovery, preparation, iterator reads and HTTP drain. Iterator cleanup is best effort and not awaited. Intent brief timeouts yield one fallback without waiting for a parked adapter; caller cancellation does not append a brief.
 - **Request bodies**: an oversized `Content-Length` is rejected with 413 before reading; an oversized body is still drained so the client can read the 413 on a keep-alive connection.
 - **URL fidelity false positives**: `extractUrls` now trims sentence punctuation and Markdown boundaries (`[doc](https://…)`, `**https://…**`, full-width brackets) while preserving balanced parentheses such as `https://en.wikipedia.org/wiki/Foo_(bar)`, so faithful rewrites are no longer flagged as "link lost".
 - **Undo**: disabled (and its entry kept) outside the `plain` composer phase instead of silently doing nothing; cleared on use.
@@ -21,9 +21,9 @@
 
 ### Tests
 
-- Node: **84** tests (core 14, optimize-core 22, routes 22, host 12, package 8, universal 16) — includes 16 new regression/performance tests: Markdown URL boundaries, 800-variable and large-draft timing guards, overlong NDJSON lines, timeout-vs-abort classification, 413 precheck, runaway stream cutoff, parallel catalog + TTL cache, failed-catalog retry, parked-adapter fallback, and two human messages in one pre-step.
+- Node: **88** tests, plus **16** standalone CLI tests. Regressions include stalled discovery/preparation/reads, HTTP backpressure, cancellation without a brief, exact output length boundaries, and draft fidelity.
 - UI: **79** isolated Chromium checks (was 66): 200-delta streaming does not re-render the button per chunk, one animation frame coalesces 201 deltas into one publish, split UTF-8 is preserved across chunks, cancel clears the preview/reader/lock while keeping partial output copy-only, an oversized result stops and cannot be written back, undo is disabled outside `plain` and still restores afterwards, and a failed model catalog shows Retry then recovers.
-- Not validated by installing into a live DSH profile; no public user bug reports were available on any channel, so all fixes come from internal audit and real-HTTP probes (documented in the final report).
+- Not installed into a live DSH profile. No end-user bugs were found in the public sources checked; these fixes came from internal reproduction and audit.
 
 ## 0.5.0 — 2026-12-31
 
